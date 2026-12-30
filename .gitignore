@@ -1,0 +1,27 @@
+# dependencies
+node_modules
+
+# build output
+dist
+functions/lib
+
+# cloudflare wrangler local state & secrets
+.wrangler/
+.dev.vars
+.dev.vars.*
+
+# firebase
+.firebase/
+firebase-debug.log
+firestore-debug.log
+
+# env & secrets — JANGAN commit .env berisi API key project
+.env
+.env.local
+.env.*.local
+*firebase-adminsdk*.json
+
+# archive & misc
+*.zip
+.DS_Store
+*.local

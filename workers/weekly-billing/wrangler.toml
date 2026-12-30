@@ -1,0 +1,12 @@
+name = "homypack-weekly-billing-worker"
+main = "src/index.ts"
+compatibility_date = "2025-12-01"
+
+[vars]
+FIREBASE_PROJECT_ID = "affiliate-kpi-7fc41"
+ALLOWED_ORIGINS = "https://affiliate-kpi-7fc41.web.app,https://affiliate-kpi-7fc41.firebaseapp.com,http://localhost:5173,http://127.0.0.1:5173"
+APP_PUBLIC_URL = "https://affiliate-kpi-7fc41.web.app"
+
+# Cek jadwal dinamis dari Firestore billing_settings/global setiap 15 menit
+[triggers]
+crons = ["*/15 * * * *"]

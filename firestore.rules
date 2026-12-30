@@ -1,0 +1,188 @@
+rules_version = '2';
+
+/**
+ * HOMYPACK ERP — KPI Produksi Mesin Pond
+ * Firestore Security Rules
+ * ------------------------------------------------------------
+ * Penegakan hak akses di SERVER (Firestore), bukan hanya
+ * menyembunyikan tombol di frontend:
+ *
+ *  OWNER / ADMIN : seluruh data produksi, akun, target, audit log (read/write)
+ *  OPERATOR      : hanya data miliknya sendiri; tidak bisa menghapus;
+ *                  hanya bisa mengedit pekerjaan sendiri yang masih berjalan
+ *  VIEWER        : read-only dashboard KPI & laporan; tidak bisa menulis
+ *
+ * Konvensi mode Firebase:
+ *  - Dokumen employees/{employeeId} memakai id = Firebase Auth UID,
+ *    dan field authUid = UID yang sama. Role dibaca dari dokumen ini.
+ *  - pond_productions.employeeId = UID operator pemilik pekerjaan.
+ *
+ * Pasang ke project dengan: firebase deploy --only firestore:rules
+ */
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function myEmployee() {
+      return get(/databases/$(database)/documents/employees/$(request.auth.uid));
+    }
+
+    function myRole() {
+      return signedIn() ? myEmployee().data.role : '';
+    }
+
+    function isActiveUser() {
+      return signedIn() && myEmployee().data.isActive == true;
+    }
+
+    function isOwner() {
+      return isActiveUser() && myRole() == 'owner';
+    }
+
+    function isOperator() {
+      return isActiveUser() && myRole() == 'operator';
+    }
+
+    function isViewer() {
+      return isActiveUser() && myRole() == 'viewer';
+    }
+
+    function isOwnerOrOperator() {
+      return isOwner() || isOperator();
+    }
+
+    /* ---------------- employees/{employeeId} ----------------
+       Read: pengguna login (diperlukan untuk resolusi profil saat
+       login & daftar pilihan) — data produksi tetap terproteksi
+       ketat di bawah. Write: khusus Owner/Admin.
+       Catatan hardening lanjutan: pindahkan role ke Custom Claims
+       Firebase Auth agar daftar karyawan tidak terbaca operator. */
+    match /employees/{employeeId} {
+      allow read: if signedIn();
+      // Owner bebas CRUD; user baru yang daftar mandiri (email/Google) hanya boleh
+      // membuat dokumen miliknya sendiri sekali dengan role tetap 'operator'.
+      allow create: if isOwner()
+        || (signedIn()
+            && employeeId == request.auth.uid
+            && request.resource.data.authUid == request.auth.uid
+            && request.resource.data.role == 'operator'
+            && request.resource.data.isActive == true
+            && (!('telegramAuthorized' in request.resource.data) || request.resource.data.telegramAuthorized == false)
+            && !exists(/databases/$(database)/documents/employees/$(request.auth.uid)));
+      allow update, delete: if isOwner();
+    }
+
+    /* ---------------- customers/{customerId} ----------------
+       Master Data Customer HOMYPACK & Harga Jasa Per Customer.
+       Semua pengguna aktif boleh membaca; Operator boleh menambah
+       customer baru tanpa harga; CRUD lengkap & penetapan harga khusus Owner. */
+    match /customers/{customerId} {
+      allow read: if isActiveUser();
+      allow create: if isOwner()
+        || (isOperator()
+            && (!('pricePer1000' in request.resource.data) || request.resource.data.pricePer1000 == null)
+            && (!('unitPrice' in request.resource.data) || request.resource.data.unitPrice == null));
+      allow update, delete: if isOwner();
+    }
+
+    /* ---------------- customer_price_history/{historyId} ---------------- */
+    match /customer_price_history/{historyId} {
+      allow read: if isOwner() || isViewer();
+      allow create: if isOwner();
+      allow update, delete: if false;
+    }
+
+    /* ---------------- pond_productions/{productionId} ---------------- */
+    match /pond_productions/{productionId} {
+
+      // Owner & Viewer: semua. Operator: hanya miliknya (employeeId == UID-nya).
+      allow read: if isOwner() || isViewer()
+        || (isOperator() && resource.data.employeeId == request.auth.uid);
+
+      // Buat baru: Owner/Operator untuk dirinya sendiri, field valid,
+      // estimasi wajib = lembar × Up, status pending/in_progress/completed.
+      allow create: if isOwnerOrOperator()
+        && request.resource.data.employeeId == request.auth.uid
+        && request.resource.data.sheetQuantity is number
+        && request.resource.data.sheetQuantity > 0
+        && request.resource.data.upCount is number
+        && request.resource.data.upCount >= 1
+        && request.resource.data.estimatedOutput
+             == request.resource.data.sheetQuantity * request.resource.data.upCount
+        && request.resource.data.status in ['pending', 'in_progress', 'completed'];
+
+      // Ubah:
+      //  - Owner: semua data.
+      //  - Operator: hanya miliknya DAN yang belum Selesai/Dibatalkan
+      //    (data Selesai terkunci untuk operator).
+      allow update: if isOwner()
+        || (isOperator()
+            && resource.data.employeeId == request.auth.uid
+            && resource.data.status in ['pending', 'in_progress']
+            && request.resource.data.employeeId == resource.data.employeeId);
+
+      // Hapus: khusus Owner/Admin (dengan konfirmasi di aplikasi).
+      allow delete: if isOwner();
+    }
+
+    /* ---------------- weekly_invoices/{periodKey} ---------------- */
+    match /weekly_invoices/{periodKey} {
+      allow read: if isOwner() || isViewer();
+      allow create, update, delete: if isOwner();
+    }
+
+    /* ---------------- whatsapp_logs/{logId} ----------------
+       Log pengiriman WhatsApp Fonnte (immutable). */
+    match /whatsapp_logs/{logId} {
+      allow read: if isOwner() || isViewer();
+      allow create: if isOwner();
+      allow update, delete: if false;
+    }
+
+    /* ---------------- billing_settings/{settingId} ---------------- */
+    match /billing_settings/{settingId} {
+      allow read: if isOwner() || isViewer();
+      allow create, update, delete: if isOwner();
+    }
+
+    /* ---------------- billing_audit_logs/{logId} ----------------
+       Audit log billing & invoice (immutable). */
+    match /billing_audit_logs/{logId} {
+      allow read: if isOwner() || isViewer();
+      allow create: if isOwner();
+      allow update, delete: if false;
+    }
+
+    /* ---------------- admin_notifications/{notifId} ---------------- */
+    match /admin_notifications/{notifId} {
+      allow read: if isOwner() || isViewer();
+      allow create, update, delete: if isOwner();
+    }
+
+    /* ---------------- pond_audit_logs/{logId} ----------------
+       Immutable: tidak ada update/delete dari client. */
+    match /pond_audit_logs/{logId} {
+      allow read: if isOwner() || isViewer()
+        || (isOperator() && resource.data.changedBy == request.auth.uid);
+      allow create: if isOwnerOrOperator()
+        && request.resource.data.changedBy == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    /* ---------------- kpi_targets/{targetId} ---------------- */
+    match /kpi_targets/{targetId} {
+      allow read: if isOwner() || isViewer()
+        || (isOperator()
+            && (resource.data.scope == 'global' || resource.data.scope == request.auth.uid));
+      allow create, update, delete: if isOwner();
+    }
+
+    // Default deny untuk koleksi lain di luar modul ini.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

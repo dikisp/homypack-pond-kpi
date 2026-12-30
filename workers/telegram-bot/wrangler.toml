@@ -1,0 +1,10 @@
+name = "homypack-telegram-bot-worker"
+main = "src/index.ts"
+compatibility_date = "2025-12-01"
+
+# Berjalan 100% gratis di Cloudflare Workers + Firebase Spark Free (tanpa Cloud Functions / Blaze)
+[vars]
+FIREBASE_PROJECT_ID = "affiliate-kpi-7fc41"
+TIMEZONE = "Asia/Jakarta"
+# Opsional: whitelist tambahan daftar Telegram User ID dipisah koma (selain whitelist di Firestore employees)
+# TELEGRAM_ALLOWED_IDS = "123456789,987654321"
