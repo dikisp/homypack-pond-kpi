@@ -7,10 +7,13 @@ import type { Customer } from '../engine/types'
 import {
   AlertBox,
   Badge,
+  DEFAULT_PAGE_SIZE,
   EmptyState,
   Modal,
   PageHeader,
+  Pagination,
   StatusBadge,
+  paginateItems,
 } from '../components/ui'
 import { IconPlus, IconSearch } from '../components/icons'
 import { useFeedback } from '../components/FeedbackPopup'
@@ -55,6 +58,13 @@ export default function CustomerLuar() {
 
   const [query, setQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('all')
+  const [page, setPage] = useState(1)
+  const [detailJobPage, setDetailJobPage] = useState(1)
+  const [prevKind, setPrevKind] = useState(customerKind)
+  if (prevKind !== customerKind) {
+    setPrevKind(customerKind)
+    setPage(1)
+  }
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -318,7 +328,10 @@ export default function CustomerLuar() {
               className="input pl-9"
               placeholder="Nama customer, perusahaan, nomor WA, atau customerId…"
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
+              onChange={(e) => {
+                setQuery(e.target.value)
+                setPage(1)
+              }}
             />
           </div>
         </div>
@@ -328,7 +341,10 @@ export default function CustomerLuar() {
             id="cust-status"
             className="input"
             value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value as 'all' | 'active' | 'inactive')}
+            onChange={(e) => {
+              setStatusFilter(e.target.value as 'all' | 'active' | 'inactive')
+              setPage(1)
+            }}
           >
             <option value="all">Semua Status</option>
             <option value="active">Aktif</option>
@@ -360,7 +376,7 @@ export default function CustomerLuar() {
                 </tr>
               </thead>
               <tbody>
-                {filtered.map((c) => {
+                {paginateItems(filtered, page, DEFAULT_PAGE_SIZE).pageItems.map((c) => {
                   const hasPrice = isValidCustomerPrice(c.pricePer1000)
                   return (
                     <tr key={c.id}>
@@ -394,7 +410,10 @@ export default function CustomerLuar() {
                         <div className="flex flex-wrap gap-1.5">
                           <button
                             type="button"
-                            onClick={() => setDetail(c)}
+                            onClick={() => {
+                              setDetailJobPage(1)
+                              setDetail(c)
+                            }}
                             className="btn-secondary h-8 px-3 text-[13px]"
                           >
                             Detail
@@ -429,6 +448,12 @@ export default function CustomerLuar() {
             </table>
           </div>
         )}
+        <Pagination
+          page={page}
+          totalItems={filtered.length}
+          pageSize={DEFAULT_PAGE_SIZE}
+          onPageChange={setPage}
+        />
       </div>
 
       {/* Modal Create */}
@@ -718,35 +743,43 @@ export default function CustomerLuar() {
                   Belum ada pekerjaan pond untuk customer ini.
                 </p>
               ) : (
-                <div className="max-h-60 overflow-y-auto rounded-lg border border-line">
-                  <table className="ui-table text-sm">
-                    <thead>
-                      <tr>
-                        <th>Tanggal</th>
-                        <th>Produk</th>
-                        <th>Atas / Bawah</th>
-                        <th className="text-right">Lembar</th>
-                        <th>Status</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {detailJobs.map((j) => (
-                        <tr key={j.id}>
-                          <td className="whitespace-nowrap text-xs">{fmtDateTime(j.startTime)}</td>
-                          <td className="font-medium">{j.productName}</td>
-                          <td className="whitespace-nowrap text-xs">
-                            {j.topLength}×{j.topWidth} / {j.bottomLength}×{j.bottomWidth} cm
-                          </td>
-                          <td className="whitespace-nowrap text-right font-medium">
-                            {fmtNum(j.sheetQuantity)} lbr
-                          </td>
-                          <td>
-                            <StatusBadge status={j.status} />
-                          </td>
+                <div className="rounded-lg border border-line overflow-hidden">
+                  <div className="overflow-x-auto">
+                    <table className="ui-table text-sm">
+                      <thead>
+                        <tr>
+                          <th>Tanggal</th>
+                          <th>Produk</th>
+                          <th>Atas / Bawah</th>
+                          <th className="text-right">Lembar</th>
+                          <th>Status</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                      </thead>
+                      <tbody>
+                        {paginateItems(detailJobs, detailJobPage, DEFAULT_PAGE_SIZE).pageItems.map((j) => (
+                          <tr key={j.id}>
+                            <td className="whitespace-nowrap text-xs">{fmtDateTime(j.startTime)}</td>
+                            <td className="font-medium">{j.productName}</td>
+                            <td className="whitespace-nowrap text-xs">
+                              {j.topLength}×{j.topWidth} / {j.bottomLength}×{j.bottomWidth} cm
+                            </td>
+                            <td className="whitespace-nowrap text-right font-medium">
+                              {fmtNum(j.sheetQuantity)} lbr
+                            </td>
+                            <td>
+                              <StatusBadge status={j.status} />
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  <Pagination
+                    page={detailJobPage}
+                    totalItems={detailJobs.length}
+                    pageSize={DEFAULT_PAGE_SIZE}
+                    onPageChange={setDetailJobPage}
+                  />
                 </div>
               )}
             </div>

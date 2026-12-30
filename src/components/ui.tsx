@@ -382,3 +382,107 @@ export function EmptyState({
     </div>
   )
 }
+
+/* ---------- Pagination (maks. 10 baris per halaman) ---------- */
+export const DEFAULT_PAGE_SIZE = 10
+
+export function paginateItems<T>(items: T[], page: number, pageSize = DEFAULT_PAGE_SIZE) {
+  const safeSize = Math.max(1, pageSize)
+  const totalItems = items.length
+  const totalPages = Math.max(1, Math.ceil(totalItems / safeSize))
+  const safePage = Math.max(1, Math.min(page, totalPages))
+  const start = (safePage - 1) * safeSize
+  const pageItems = items.slice(start, start + safeSize)
+  return {
+    pageItems,
+    safePage,
+    totalPages,
+    totalItems,
+    startIndex: totalItems === 0 ? 0 : start + 1,
+    endIndex: Math.min(totalItems, start + pageItems.length),
+  }
+}
+
+function buildPageTokens(safePage: number, totalPages: number): Array<number | 'dots'> {
+  if (totalPages <= 7) return Array.from({ length: totalPages }, (_, i) => i + 1)
+  const tokens: Array<number | 'dots'> = [1]
+  const winStart = Math.max(2, safePage - 1)
+  const winEnd = Math.min(totalPages - 1, safePage + 1)
+  if (winStart > 2) tokens.push('dots')
+  for (let p = winStart; p <= winEnd; p += 1) tokens.push(p)
+  if (winEnd < totalPages - 1) tokens.push('dots')
+  tokens.push(totalPages)
+  return tokens
+}
+
+export function Pagination({
+  page,
+  totalItems,
+  pageSize = DEFAULT_PAGE_SIZE,
+  onPageChange,
+  className = '',
+}: {
+  page: number
+  totalItems: number
+  pageSize?: number
+  onPageChange: (page: number) => void
+  className?: string
+}) {
+  if (totalItems <= 0) return null
+  const safeSize = Math.max(1, pageSize)
+  const totalPages = Math.max(1, Math.ceil(totalItems / safeSize))
+  const safePage = Math.max(1, Math.min(page, totalPages))
+  const start = (safePage - 1) * safeSize + 1
+  const end = Math.min(totalItems, safePage * safeSize)
+  const tokens = buildPageTokens(safePage, totalPages)
+
+  return (
+    <div
+      className={`no-print flex flex-wrap items-center justify-between gap-3 border-t border-line px-4 py-3 ${className}`}
+    >
+      <p className="text-[13px] text-ink-subtle tabular-nums">
+        Menampilkan <b className="font-medium text-ink">{start}–{end}</b> dari{' '}
+        <b className="font-medium text-ink">{totalItems}</b> data · Halaman{' '}
+        <b className="font-medium text-ink">{safePage}</b> / {totalPages}
+      </p>
+      <div className="flex flex-wrap items-center gap-1.5">
+        <button
+          type="button"
+          disabled={safePage <= 1}
+          onClick={() => onPageChange(safePage - 1)}
+          className="btn-secondary h-8 px-3 text-[13px]"
+        >
+          Sebelumnya
+        </button>
+        {tokens.map((tok, i) =>
+          tok === 'dots' ? (
+            <span key={`dots-${i}`} className="px-1 text-xs text-ink-subtle">
+              …
+            </span>
+          ) : (
+            <button
+              key={tok}
+              type="button"
+              onClick={() => onPageChange(tok)}
+              className={`h-8 min-w-8 rounded-lg px-2 text-[13px] font-medium transition ${
+                safePage === tok
+                  ? 'bg-brand-600 text-white'
+                  : 'text-ink-muted hover:bg-slate-100 hover:text-ink'
+              }`}
+            >
+              {tok}
+            </button>
+          ),
+        )}
+        <button
+          type="button"
+          disabled={safePage >= totalPages}
+          onClick={() => onPageChange(safePage + 1)}
+          className="btn-secondary h-8 px-3 text-[13px]"
+        >
+          Selanjutnya
+        </button>
+      </div>
+    </div>
+  )
+}

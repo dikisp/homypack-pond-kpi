@@ -11,7 +11,17 @@ import {
   summarizePerOperator,
   type PeriodPreset,
 } from '../engine/kpi'
-import { AlertBox, Avatar, PageHeader, ProgressBar, SectionHeader, StatCard } from '../components/ui'
+import {
+  AlertBox,
+  Avatar,
+  DEFAULT_PAGE_SIZE,
+  PageHeader,
+  Pagination,
+  ProgressBar,
+  SectionHeader,
+  StatCard,
+  paginateItems,
+} from '../components/ui'
 import { isValidCustomerPrice } from '../engine/billing'
 import {
   IconActivity,
@@ -28,6 +38,7 @@ const PRESETS: PeriodPreset[] = ['today', 'last7', 'thisMonth', 'lastMonth', 'al
 export default function OwnerDashboard() {
   const { user, productions, employees, customers, weeklyInvoices, targets, mode, resetDemo } = useApp()
   const [preset, setPreset] = useState<PeriodPreset>('thisMonth')
+  const [operatorPage, setOperatorPage] = useState(1)
   const [confirmReset, setConfirmReset] = useState(false)
 
   const missingPriceCustomers = useMemo(
@@ -76,7 +87,10 @@ export default function OwnerDashboard() {
               <button
                 key={p}
                 type="button"
-                onClick={() => setPreset(p)}
+                onClick={() => {
+                  setPreset(p)
+                  setOperatorPage(1)
+                }}
                 className={`h-8 rounded-md px-3 text-[13px] font-medium transition duration-150 ${
                   preset === p
                     ? 'bg-surface text-ink shadow-surface'
@@ -323,7 +337,7 @@ export default function OwnerDashboard() {
                   </td>
                 </tr>
               )}
-              {perOperator.map((r) => (
+              {paginateItems(perOperator, operatorPage, DEFAULT_PAGE_SIZE).pageItems.map((r) => (
                 <tr key={r.employeeId}>
                   <td>
                     <div className="flex items-center gap-2.5">
@@ -367,6 +381,13 @@ export default function OwnerDashboard() {
             </tbody>
           </table>
         </div>
+
+        <Pagination
+          page={operatorPage}
+          totalItems={perOperator.length}
+          pageSize={DEFAULT_PAGE_SIZE}
+          onPageChange={setOperatorPage}
+        />
 
         <p className="border-t border-line px-5 py-3 text-[13px] leading-relaxed text-ink-subtle">
           <b>Keadilan evaluasi:</b> jangan bandingkan hasil pcs mentah antar-operator — cek kolom

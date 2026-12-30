@@ -16,11 +16,14 @@ import {
   AlertBox,
   Avatar,
   Badge,
+  DEFAULT_PAGE_SIZE,
   EmptyState,
   PageHeader,
+  Pagination,
   ProgressBar,
   SectionHeader,
   StatCard,
+  paginateItems,
 } from '../components/ui'
 import { STATUS_LABEL } from '../engine/types'
 import {
@@ -52,6 +55,8 @@ export default function LaporanKinerja() {
     setPreset(spPreset)
   }
   const [operatorFilter, setOperatorFilter] = useState('all')
+  const [operatorPage, setOperatorPage] = useState(1)
+  const [auditPage, setAuditPage] = useState(1)
   const [showAudit, setShowAudit] = useState(false)
 
   const filtered = useMemo(() => {
@@ -143,7 +148,10 @@ export default function LaporanKinerja() {
               <button
                 key={p}
                 type="button"
-                onClick={() => setPreset(p)}
+                onClick={() => {
+                  setPreset(p)
+                  setOperatorPage(1)
+                }}
                 className={`h-8 rounded-md px-3 text-[13px] font-medium transition ${
                   preset === p
                     ? 'bg-surface text-ink shadow-surface'
@@ -161,7 +169,10 @@ export default function LaporanKinerja() {
             id="opFilter"
             className="input"
             value={operatorFilter}
-            onChange={(e) => setOperatorFilter(e.target.value)}
+            onChange={(e) => {
+              setOperatorFilter(e.target.value)
+              setOperatorPage(1)
+            }}
           >
             <option value="all">Semua Operator</option>
             {operators.map((e) => (
@@ -244,7 +255,7 @@ export default function LaporanKinerja() {
                 </tr>
               </thead>
               <tbody>
-                {perOperator.map((r) => (
+                {paginateItems(perOperator, operatorPage, DEFAULT_PAGE_SIZE).pageItems.map((r) => (
                   <tr key={r.employeeId}>
                     <td>
                       <div className="flex items-center gap-2.5">
@@ -294,6 +305,12 @@ export default function LaporanKinerja() {
             </table>
           </div>
         )}
+        <Pagination
+          page={operatorPage}
+          totalItems={perOperator.length}
+          pageSize={DEFAULT_PAGE_SIZE}
+          onPageChange={setOperatorPage}
+        />
         <p className="border-t border-line px-5 py-3 text-[13px] leading-relaxed text-ink-subtle">
           *Persentase target membandingkan capaian pada periode filter terhadap nilai target tersimpan.
         </p>
@@ -320,34 +337,42 @@ export default function LaporanKinerja() {
             </span>
           </button>
           {showAudit && (
-            <div className="max-h-[480px] overflow-auto border-t border-line">
+            <div className="border-t border-line">
               {auditLogs.length === 0 ? (
                 <p className="px-6 py-8 text-center text-sm text-ink-subtle">
                   Belum ada perubahan tercatat.
                 </p>
               ) : (
-                auditLogs.slice(0, 60).map((a) => (
-                  <div
-                    key={a.id}
-                    className="flex flex-wrap items-center gap-3 border-b border-line px-5 py-3 text-sm last:border-b-0"
-                  >
-                    <Avatar name={a.changedByName} size="sm" />
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate font-medium text-ink">{a.productionLabel}</p>
-                      <p className="text-xs text-ink-subtle">
-                        <b className="font-medium text-ink">{a.changedByName}</b> ({a.changedByRole}) ·{' '}
-                        {fmtDateTime(a.changedAt)} · {ACTION_LABEL[a.action] ?? a.action}
-                      </p>
-                      {a.note && <p className="text-xs text-ink-subtle">{a.note}</p>}
+                <>
+                  {paginateItems(auditLogs, auditPage, DEFAULT_PAGE_SIZE).pageItems.map((a) => (
+                    <div
+                      key={a.id}
+                      className="flex flex-wrap items-center gap-3 border-b border-line px-5 py-3 text-sm last:border-b-0"
+                    >
+                      <Avatar name={a.changedByName} size="sm" />
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate font-medium text-ink">{a.productionLabel}</p>
+                        <p className="text-xs text-ink-subtle">
+                          <b className="font-medium text-ink">{a.changedByName}</b> ({a.changedByRole}) ·{' '}
+                          {fmtDateTime(a.changedAt)} · {ACTION_LABEL[a.action] ?? a.action}
+                        </p>
+                        {a.note && <p className="text-xs text-ink-subtle">{a.note}</p>}
+                      </div>
+                      <Badge tone="neutral">{a.action}</Badge>
+                      {a.updatedData?.status && (
+                        <span className="text-xs font-medium text-ink-muted">
+                          → {STATUS_LABEL[a.updatedData.status]}
+                        </span>
+                      )}
                     </div>
-                    <Badge tone="neutral">{a.action}</Badge>
-                    {a.updatedData?.status && (
-                      <span className="text-xs font-medium text-ink-muted">
-                        → {STATUS_LABEL[a.updatedData.status]}
-                      </span>
-                    )}
-                  </div>
-                ))
+                  ))}
+                  <Pagination
+                    page={auditPage}
+                    totalItems={auditLogs.length}
+                    pageSize={DEFAULT_PAGE_SIZE}
+                    onPageChange={setAuditPage}
+                  />
+                </>
               )}
             </div>
           )}

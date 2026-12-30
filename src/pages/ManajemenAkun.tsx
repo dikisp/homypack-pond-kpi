@@ -6,9 +6,12 @@ import {
   AlertBox,
   Avatar,
   Badge,
+  DEFAULT_PAGE_SIZE,
   Modal,
   PageHeader,
+  Pagination,
   RoleBadge,
+  paginateItems,
 } from '../components/ui'
 import { IconPlus } from '../components/icons'
 import { useFeedback } from '../components/FeedbackPopup'
@@ -23,6 +26,7 @@ export default function ManajemenAkun() {
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [page, setPage] = useState(1)
 
   const [showCreate, setShowCreate] = useState(false)
   const [form, setForm] = useState({
@@ -368,7 +372,7 @@ export default function ManajemenAkun() {
               </tr>
             </thead>
             <tbody>
-              {employees.map((e) => (
+              {paginateItems(employees, page, DEFAULT_PAGE_SIZE).pageItems.map((e) => (
                 <tr key={e.id} className={e.isActive ? '' : 'opacity-65'}>
                   <td>
                     <div className="flex items-center gap-3">
@@ -470,6 +474,12 @@ export default function ManajemenAkun() {
             </tbody>
           </table>
         </div>
+        <Pagination
+          page={page}
+          totalItems={employees.length}
+          pageSize={DEFAULT_PAGE_SIZE}
+          onPageChange={setPage}
+        />
       </div>
 
       <p className="text-[13px] leading-[19.5px] text-ink-subtle">

@@ -7,10 +7,13 @@ import { fmtDateTime } from '../engine/kpi'
 import {
   AlertBox,
   Badge,
+  DEFAULT_PAGE_SIZE,
   EmptyState,
   Modal,
   PageHeader,
+  Pagination,
   SectionHeader,
+  paginateItems,
 } from '../components/ui'
 import { IconSearch } from '../components/icons'
 import { useFeedback } from '../components/FeedbackPopup'
@@ -29,6 +32,8 @@ export default function HargaJasaCustomer() {
   const [draftPrices, setDraftPrices] = useState<Record<string, string>>({})
   const [draftDates, setDraftDates] = useState<Record<string, string>>({})
   const [query, setQuery] = useState('')
+  const [page, setPage] = useState(1)
+  const [historyPage, setHistoryPage] = useState(1)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
@@ -375,7 +380,10 @@ export default function HargaJasaCustomer() {
             className="input pl-9"
             placeholder="Nama customer atau perusahaan…"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              setQuery(e.target.value)
+              setPage(1)
+            }}
           />
         </div>
       </div>
@@ -402,7 +410,7 @@ export default function HargaJasaCustomer() {
                 </tr>
               </thead>
               <tbody>
-                {externalCustomers.map((c) => {
+                {paginateItems(externalCustomers, page, DEFAULT_PAGE_SIZE).pageItems.map((c) => {
                   const hasPrice = isValidCustomerPrice(c.pricePer1000)
                   const name = c.customerName || c.name
                   const pendingReviews = reviewInvoicesByCustomer.get(c.id) ?? []
@@ -475,7 +483,10 @@ export default function HargaJasaCustomer() {
                           )}
                           <button
                             type="button"
-                            onClick={() => setHistoryCustomerId(c.id)}
+                            onClick={() => {
+                              setHistoryPage(1)
+                              setHistoryCustomerId(c.id)
+                            }}
                             className="btn-secondary h-8 px-3 text-[13px]"
                           >
                             Riwayat ({historyCount})
@@ -509,6 +520,12 @@ export default function HargaJasaCustomer() {
             </table>
           </div>
         )}
+        <Pagination
+          page={page}
+          totalItems={externalCustomers.length}
+          pageSize={DEFAULT_PAGE_SIZE}
+          onPageChange={setPage}
+        />
       </div>
 
       {/* Modal Riwayat Perubahan Harga */}
@@ -538,7 +555,7 @@ export default function HargaJasaCustomer() {
                 </tr>
               </thead>
               <tbody>
-                {modalHistory.map((h) => (
+                {paginateItems(modalHistory, historyPage, DEFAULT_PAGE_SIZE).pageItems.map((h) => (
                   <tr key={h.id}>
                     <td className="whitespace-nowrap text-xs">{fmtDateTime(h.changedAt)}</td>
                     <td className="whitespace-nowrap">
@@ -558,6 +575,12 @@ export default function HargaJasaCustomer() {
                 ))}
               </tbody>
             </table>
+            <Pagination
+              page={historyPage}
+              totalItems={modalHistory.length}
+              pageSize={DEFAULT_PAGE_SIZE}
+              onPageChange={setHistoryPage}
+            />
           </div>
         )}
       </Modal>

@@ -25,8 +25,10 @@ import {
   EmptyState,
   Modal,
   PageHeader,
+  Pagination,
   StatusBadge,
   TypeBadge,
+  paginateItems,
 } from '../components/ui'
 import { IconPlus, IconSearch } from '../components/icons'
 import { useFeedback } from '../components/FeedbackPopup'
@@ -100,9 +102,7 @@ export default function Riwayat() {
     return [...list].sort((a, b) => b.startTime.localeCompare(a.startTime))
   }, [user, productions, preset, customFrom, customTo, employeeFilter, statusFilter, typeFilter, query])
 
-  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE))
-  const safePage = Math.min(page, totalPages)
-  const pageRows = filtered.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE)
+  const { pageItems: pageRows, safePage } = paginateItems(filtered, page, PAGE_SIZE)
 
   if (!user) return null
   const isOwner = user.role === 'owner'
@@ -443,47 +443,12 @@ export default function Riwayat() {
         )}
 
         {/* Pagination */}
-        {filtered.length > 0 && (
-          <div className="no-print flex flex-wrap items-center justify-between gap-3 border-t border-line px-4 py-3">
-            <p className="text-[13px] text-ink-subtle tabular-nums">
-              Menampilkan <b className="font-medium text-ink">{pageRows.length}</b> dari{' '}
-              <b className="font-medium text-ink">{filtered.length}</b> data · Halaman{' '}
-              <b className="font-medium text-ink">{safePage}</b> / {totalPages}
-            </p>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                disabled={safePage <= 1}
-                onClick={() => setPage(safePage - 1)}
-                className="btn-secondary h-8 px-3 text-[13px]"
-              >
-                Sebelumnya
-              </button>
-              {Array.from({ length: totalPages }).slice(0, 9).map((_, i) => (
-                <button
-                  key={i}
-                  type="button"
-                  onClick={() => setPage(i + 1)}
-                  className={`h-8 min-w-8 rounded-lg px-2 text-[13px] font-medium transition ${
-                    safePage === i + 1
-                      ? 'bg-brand-600 text-white'
-                      : 'text-ink-muted hover:bg-slate-100 hover:text-ink'
-                  }`}
-                >
-                  {i + 1}
-                </button>
-              ))}
-              <button
-                type="button"
-                disabled={safePage >= totalPages}
-                onClick={() => setPage(safePage + 1)}
-                className="btn-secondary h-8 px-3 text-[13px]"
-              >
-                Selanjutnya
-              </button>
-            </div>
-          </div>
-        )}
+        <Pagination
+          page={safePage}
+          totalItems={filtered.length}
+          pageSize={PAGE_SIZE}
+          onPageChange={setPage}
+        />
       </div>
 
       {/* Modal Detail */}

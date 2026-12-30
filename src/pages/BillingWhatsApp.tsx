@@ -37,14 +37,17 @@ import {
 import {
   AlertBox,
   Badge,
+  DEFAULT_PAGE_SIZE,
   EmptyState,
   Modal,
   PageHeader,
+  Pagination,
   PaymentBadge,
   SectionHeader,
   StatCard,
   StatusBadge,
   WhatsappBadge,
+  paginateItems,
 } from '../components/ui'
 import {
   IconAlertTriangle,
@@ -122,6 +125,9 @@ export default function BillingWhatsApp() {
   const [waFilter, setWaFilter] = useState<'all' | WhatsappStatus>('all')
   const [invoiceScope, setInvoiceScope] = useState<'active' | 'deleted'>('active')
   const [search, setSearch] = useState('')
+  const [invoicePage, setInvoicePage] = useState(1)
+  const [waLogPage, setWaLogPage] = useState(1)
+  const [auditPage, setAuditPage] = useState(1)
 
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
@@ -1087,7 +1093,10 @@ export default function BillingWhatsApp() {
                   className="input pl-9"
                   placeholder="Nomor invoice, customer, atau periodKey…"
                   value={search}
-                  onChange={(e) => setSearch(e.target.value)}
+                  onChange={(e) => {
+                    setSearch(e.target.value)
+                    setInvoicePage(1)
+                  }}
                 />
               </div>
             </div>
@@ -1096,7 +1105,10 @@ export default function BillingWhatsApp() {
               <select
                 className="input"
                 value={payFilter}
-                onChange={(e) => setPayFilter(e.target.value as 'all' | PaymentStatus)}
+                onChange={(e) => {
+                  setPayFilter(e.target.value as 'all' | PaymentStatus)
+                  setInvoicePage(1)
+                }}
               >
                 <option value="all">Semua</option>
                 <option value="unpaid">Belum Dibayar</option>
@@ -1109,7 +1121,10 @@ export default function BillingWhatsApp() {
               <select
                 className="input"
                 value={waFilter}
-                onChange={(e) => setWaFilter(e.target.value as 'all' | WhatsappStatus)}
+                onChange={(e) => {
+                  setWaFilter(e.target.value as 'all' | WhatsappStatus)
+                  setInvoicePage(1)
+                }}
               >
                 <option value="all">Semua</option>
                 <option value="waiting">Menunggu</option>
@@ -1122,7 +1137,10 @@ export default function BillingWhatsApp() {
               <div className="flex h-10 rounded-lg bg-slate-100 p-1">
                 <button
                   type="button"
-                  onClick={() => setInvoiceScope('active')}
+                  onClick={() => {
+                    setInvoiceScope('active')
+                    setInvoicePage(1)
+                  }}
                   className={`flex-1 rounded-md text-xs font-medium transition ${
                     invoiceScope === 'active'
                       ? 'bg-surface text-ink shadow-surface'
@@ -1133,7 +1151,10 @@ export default function BillingWhatsApp() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setInvoiceScope('deleted')}
+                  onClick={() => {
+                    setInvoiceScope('deleted')
+                    setInvoicePage(1)
+                  }}
                   className={`flex-1 rounded-md text-xs font-medium transition ${
                     invoiceScope === 'deleted'
                       ? 'bg-surface text-ink shadow-surface'
@@ -1175,7 +1196,7 @@ export default function BillingWhatsApp() {
                     </tr>
                   </thead>
                   <tbody>
-                    {filteredInvoices.map((inv) => (
+                    {paginateItems(filteredInvoices, invoicePage, DEFAULT_PAGE_SIZE).pageItems.map((inv) => (
                       <tr key={inv.id} className={inv.deletedAt ? 'opacity-80' : ''}>
                         <td>
                           <p className="font-medium text-ink">{inv.invoiceNumber}</p>
@@ -1360,6 +1381,12 @@ export default function BillingWhatsApp() {
                 </table>
               </div>
             )}
+            <Pagination
+              page={invoicePage}
+              totalItems={filteredInvoices.length}
+              pageSize={DEFAULT_PAGE_SIZE}
+              onPageChange={setInvoicePage}
+            />
           </div>
         </div>
       )}
@@ -1387,7 +1414,7 @@ export default function BillingWhatsApp() {
                   </tr>
                 </thead>
                 <tbody>
-                  {whatsappLogs.map((log) => (
+                  {paginateItems(whatsappLogs, waLogPage, DEFAULT_PAGE_SIZE).pageItems.map((log) => (
                     <tr key={log.id}>
                       <td className="whitespace-nowrap text-xs">{fmtDateTime(log.createdAt)}</td>
                       <td>
@@ -1423,6 +1450,12 @@ export default function BillingWhatsApp() {
               </table>
             </div>
           )}
+          <Pagination
+            page={waLogPage}
+            totalItems={whatsappLogs.length}
+            pageSize={DEFAULT_PAGE_SIZE}
+            onPageChange={setWaLogPage}
+          />
         </div>
       )}
 
@@ -1447,7 +1480,7 @@ export default function BillingWhatsApp() {
                   </tr>
                 </thead>
                 <tbody>
-                  {billingAuditLogs.map((a) => (
+                  {paginateItems(billingAuditLogs, auditPage, DEFAULT_PAGE_SIZE).pageItems.map((a) => (
                     <tr key={a.id}>
                       <td className="whitespace-nowrap text-xs">{fmtDateTime(a.changedAt)}</td>
                       <td>
@@ -1479,6 +1512,12 @@ export default function BillingWhatsApp() {
               </table>
             </div>
           )}
+          <Pagination
+            page={auditPage}
+            totalItems={billingAuditLogs.length}
+            pageSize={DEFAULT_PAGE_SIZE}
+            onPageChange={setAuditPage}
+          />
         </div>
       )}
 
