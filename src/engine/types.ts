@@ -133,6 +133,14 @@ export interface PondProduction {
   telegramUserId?: string
   telegramIdempotencyKey?: string
 
+  /** Referensi integrasi REST API Layouting HOMYPACK ERP (anti-duplikasi & sinkronisasi) */
+  homypackGroupId?: string
+  homypackProductId?: string
+  homypackVersion?: number
+  pondJobRef?: string
+  homypackSyncStatus?: 'synced' | 'pending_mark_used' | 'conflict' | 'error'
+  homypackSyncError?: string
+
   /** Penanda tagihan mingguan agar pekerjaan yang sama tidak masuk invoice lain */
   billedInvoiceId?: string | null
   billedPeriodKey?: string | null
@@ -191,6 +199,10 @@ export interface ProductionInput {
   rejectQuantity: number
   notes: string
   status: ProductionStatus
+  homypackGroupId?: string
+  homypackProductId?: string
+  homypackVersion?: number
+  pondJobRef?: string
 }
 
 /** Hasil agregasi KPI untuk satu periode */

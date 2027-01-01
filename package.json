@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
-    "test": "node --test tests/billing.test.ts tests/sidebarNav.test.ts tests/worker.test.ts tests/telegramBot.test.ts",
+    "test": "node --test tests/billing.test.ts tests/sidebarNav.test.ts tests/worker.test.ts tests/telegramBot.test.ts tests/layouting.test.ts",
     "preview": "vite preview"
   },
   "dependencies": {

@@ -75,6 +75,14 @@ import type {
 import { calcEstimated } from './kpi'
 import { calculateTotalLC } from './pondPricing'
 import {
+  HomypackApiError,
+  buildPondJobRef,
+  findDuplicateHomypackJob,
+  markLayoutingUsed,
+  reportLayoutingApiError,
+  setLayoutingTokenProvider,
+} from './homypackLayouting'
+import {
   DEFAULT_BILLING_SETTINGS,
   buildPublicInvoiceUrl,
   createInitialDeliveryComponents,
@@ -158,6 +166,8 @@ interface AppState {
   loginAsDemo: (employeeId: string) => void
 
   createProduction: (input: ProductionInput) => Promise<PondProduction>
+  syncHomypackMarkUsed: (productionId: string) => Promise<PondProduction>
+  reportHomypackError: (groupId: string, errorMessage: string, productionId?: string) => Promise<void>
   updateProduction: (
     id: string,
     input: Partial<ProductionInput> & { status?: ProductionStatus; actualOutput?: number },
@@ -347,6 +357,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
   )
 
   /* ---------- inisialisasi: demo / firebase subscribe ---------- */
+  useEffect(() => {
+    setLayoutingTokenProvider(() =>
+      auth?.currentUser ? auth.currentUser.getIdToken() : Promise.resolve(null),
+    )
+    return () => setLayoutingTokenProvider(null)
+  }, [])
+
   useEffect(() => {
     if (!isLive) {
       const seed = loadDemo()
@@ -1208,7 +1225,57 @@ export function AppProvider({ children }: { children: ReactNode }) {
         Number(input.bottomLength),
         Number(input.bottomWidth),
       )
-      const completed = input.status === 'completed'
+
+      const hasHomypack = Boolean(input.homypackGroupId && input.homypackProductId)
+      const hpVersion = Number(input.homypackVersion ?? 1)
+      if (hasHomypack) {
+        const localDup = findDuplicateHomypackJob(
+          productions,
+          input.homypackGroupId!,
+          input.homypackProductId!,
+          hpVersion,
+        )
+        if (localDup) {
+          throw new HomypackApiError(
+            `Duplikasi dicegah: item "${localDup.productName}" dari grup ${input.homypackGroupId} (v${hpVersion}) sudah pernah dibuat (${localDup.pondJobRef || localDup.id}).`,
+            { status: 409, code: 'LOCAL_DUPLICATE', retryable: false },
+          )
+        }
+        if (isLive && db && u.role === 'owner') {
+          const dupSnap = await getDocs(
+            query(
+              collection(db, 'pond_productions'),
+              where('homypackGroupId', '==', input.homypackGroupId!),
+            ),
+          )
+          const remoteDup = dupSnap.docs.find((d) => {
+            const v = d.data() as Record<string, unknown>
+            return (
+              v.status !== 'cancelled' &&
+              v.homypackProductId === input.homypackProductId &&
+              Number(v.homypackVersion ?? 1) === hpVersion
+            )
+          })
+          if (remoteDup) {
+            throw new HomypackApiError(
+              `Duplikasi dicegah di database: produk ini pada grup ${input.homypackGroupId} (v${hpVersion}) sudah dipakai oleh operator lain.`,
+              { status: 409, code: 'LOCAL_DUPLICATE', retryable: false },
+            )
+          }
+        }
+      }
+
+      const pondJobRef = hasHomypack
+        ? input.pondJobRef?.trim() ||
+          buildPondJobRef(input.homypackGroupId!, input.homypackProductId!)
+        : undefined
+
+      // Jika berasal dari HOMYPACK dan status tujuan 'completed', simpan dulu sebagai 'in_progress'
+      // agar operator tetap bisa otomatis rollback ke 'cancelled' bila mark-used ditolak (409 Conflict).
+      const targetCompleted = input.status === 'completed'
+      const initialStatus: ProductionStatus =
+        hasHomypack && targetCompleted ? 'in_progress' : input.status
+      const initialCompleted = initialStatus === 'completed'
 
       const prod: PondProduction = {
         id: uid('prod'),
@@ -1230,9 +1297,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
         actualOutput: Number(input.actualOutput || 0),
         rejectQuantity: Number(input.rejectQuantity || 0),
         startTime: ts, // otomatis — di Firestore memakai serverTimestamp()
-        endTime: completed ? ts : null,
-        status: input.status,
+        endTime: initialCompleted ? ts : null,
+        status: initialStatus,
         notes: input.notes ?? '',
+        ...(hasHomypack
+          ? {
+              homypackGroupId: input.homypackGroupId,
+              homypackProductId: input.homypackProductId,
+              homypackVersion: hpVersion,
+              pondJobRef,
+              homypackSyncStatus: 'pending_mark_used' as const,
+            }
+          : {}),
         createdBy: u.id,
         updatedBy: u.id,
         createdAt: ts,
@@ -1247,7 +1323,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
             ...prod,
             id: ref.id,
             startTime: serverTimestamp(),
-            endTime: completed ? serverTimestamp() : null,
+            endTime: initialCompleted ? serverTimestamp() : null,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           }),
@@ -1270,15 +1346,219 @@ export function AppProvider({ children }: { children: ReactNode }) {
         action: 'create',
         previousData: null,
         updatedData: prod,
-        note: completed
-          ? 'Input langsung selesai'
-          : input.status === 'pending'
-            ? 'Pekerjaan dijadwalkan (Belum Dikerjakan)'
-            : 'Pekerjaan dimulai',
+        note: hasHomypack
+          ? `Dibuat dari HOMYPACK Layouting (${input.homypackGroupId} / ${input.homypackProductId})`
+          : targetCompleted
+            ? 'Input langsung selesai'
+            : input.status === 'pending'
+              ? 'Pekerjaan dijadwalkan (Belum Dikerjakan)'
+              : 'Pekerjaan dimulai',
       })
+
+      if (hasHomypack && pondJobRef) {
+        try {
+          await markLayoutingUsed(input.homypackGroupId!, {
+            pond_job_ref: pondJobRef,
+            used_by: u.name,
+            product_ids: [input.homypackProductId!],
+          })
+
+          const finalPatch: Partial<PondProduction> = {
+            homypackSyncStatus: 'synced',
+            homypackSyncError: '',
+            updatedBy: u.id,
+            updatedAt: nowIso(),
+            ...(targetCompleted
+              ? { status: 'completed' as const, endTime: nowIso() }
+              : {}),
+          }
+          if (isLive && db) {
+            await updateDoc(
+              doc(db, 'pond_productions', prod.id),
+              stripUndefinedDeep({
+                ...finalPatch,
+                ...(targetCompleted ? { endTime: serverTimestamp() } : {}),
+                updatedAt: serverTimestamp(),
+              }),
+            )
+          } else {
+            setProductions((prev) => {
+              const next = prev.map((p) => (p.id === prod.id ? { ...p, ...finalPatch } : p))
+              persistDemo({ productions: next })
+              return next
+            })
+          }
+          Object.assign(prod, finalPatch)
+        } catch (syncErr) {
+          const isConflict =
+            syncErr instanceof HomypackApiError && syncErr.status === 409
+          const syncMsg =
+            syncErr instanceof Error ? syncErr.message : 'Gagal menghubungi HOMYPACK API.'
+
+          if (isConflict) {
+            const cancelNote = `Dibatalkan otomatis karena konflik HOMYPACK: ${syncMsg}`
+            const cancelPatch: Partial<PondProduction> = {
+              status: 'cancelled',
+              cancelReason: cancelNote,
+              homypackSyncStatus: 'conflict',
+              homypackSyncError: syncMsg,
+              notes: prod.notes ? `${prod.notes}\n[Konflik HOMYPACK] ${syncMsg}` : `[Konflik HOMYPACK] ${syncMsg}`,
+              updatedBy: u.id,
+              updatedAt: nowIso(),
+            }
+            if (isLive && db) {
+              await updateDoc(
+                doc(db, 'pond_productions', prod.id),
+                stripUndefinedDeep({ ...cancelPatch, updatedAt: serverTimestamp() }),
+              ).catch(() => undefined)
+            } else {
+              setProductions((prev) => {
+                const next = prev.map((p) => (p.id === prod.id ? { ...p, ...cancelPatch } : p))
+                persistDemo({ productions: next })
+                return next
+              })
+            }
+            await writeAudit({
+              productionId: prod.id,
+              productionLabel: `${prod.productName} — ${prod.employeeName}`,
+              changedBy: u.id,
+              changedByName: u.name,
+              changedByRole: u.role,
+              action: 'cancel',
+              previousData: prod,
+              updatedData: { ...prod, ...cancelPatch },
+              note: cancelNote,
+            }).catch(() => undefined)
+            throw syncErr
+          }
+
+          // Jaringan gagal / timeout / error sementara: simpan pekerjaan + pondJobRef agar aman di-retry
+          const pendingPatch: Partial<PondProduction> = {
+            homypackSyncStatus: 'pending_mark_used',
+            homypackSyncError: syncMsg,
+            updatedBy: u.id,
+            updatedAt: nowIso(),
+          }
+          if (isLive && db) {
+            await updateDoc(
+              doc(db, 'pond_productions', prod.id),
+              stripUndefinedDeep({ ...pendingPatch, updatedAt: serverTimestamp() }),
+            ).catch(() => undefined)
+          } else {
+            setProductions((prev) => {
+              const next = prev.map((p) => (p.id === prod.id ? { ...p, ...pendingPatch } : p))
+              persistDemo({ productions: next })
+              return next
+            })
+          }
+          // Jika bukan timeout jaringan (mis. server balas 500), coba lapor error ke /api-error
+          if (syncErr instanceof HomypackApiError && syncErr.status >= 500 && syncErr.status !== 502 && syncErr.status !== 504) {
+            await reportLayoutingApiError(input.homypackGroupId!, syncMsg).catch(() => undefined)
+          }
+          Object.assign(prod, pendingPatch)
+        }
+      }
+
       return prod
     },
-    [isLive, persistDemo, writeAudit],
+    [isLive, productions, persistDemo, writeAudit],
+  )
+
+  const syncHomypackMarkUsed = useCallback(
+    async (productionId: string): Promise<PondProduction> => {
+      const u = actor()
+      const current = productions.find((p) => p.id === productionId)
+      if (!current) throw new Error('Data produksi tidak ditemukan.')
+      if (!current.homypackGroupId || !current.homypackProductId) {
+        throw new Error('Pekerjaan ini tidak terhubung dengan HOMYPACK Layouting.')
+      }
+      const pondJobRef =
+        current.pondJobRef ||
+        buildPondJobRef(current.homypackGroupId, current.homypackProductId, current.id)
+
+      try {
+        await markLayoutingUsed(current.homypackGroupId, {
+          pond_job_ref: pondJobRef,
+          used_by: u.name,
+          product_ids: [current.homypackProductId],
+        })
+        const patch: Partial<PondProduction> = {
+          pondJobRef,
+          homypackSyncStatus: 'synced',
+          homypackSyncError: '',
+          updatedBy: u.id,
+          updatedAt: nowIso(),
+        }
+        if (isLive && db) {
+          await updateDoc(
+            doc(db, 'pond_productions', current.id),
+            stripUndefinedDeep({ ...patch, updatedAt: serverTimestamp() }),
+          )
+        } else {
+          setProductions((prev) => {
+            const next = prev.map((p) => (p.id === current.id ? { ...p, ...patch } : p))
+            persistDemo({ productions: next })
+            return next
+          })
+        }
+        return { ...current, ...patch }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Gagal sinkronisasi mark-used.'
+        const isConflict = err instanceof HomypackApiError && err.status === 409
+        const failPatch: Partial<PondProduction> = {
+          pondJobRef,
+          homypackSyncStatus: isConflict ? 'conflict' : 'error',
+          homypackSyncError: msg,
+          ...(isConflict && current.status !== 'completed'
+            ? { status: 'cancelled' as const, cancelReason: `Konflik HOMYPACK: ${msg}` }
+            : {}),
+          updatedBy: u.id,
+          updatedAt: nowIso(),
+        }
+        if (isLive && db) {
+          await updateDoc(
+            doc(db, 'pond_productions', current.id),
+            stripUndefinedDeep({ ...failPatch, updatedAt: serverTimestamp() }),
+          ).catch(() => undefined)
+        } else {
+          setProductions((prev) => {
+            const next = prev.map((p) => (p.id === current.id ? { ...p, ...failPatch } : p))
+            persistDemo({ productions: next })
+            return next
+          })
+        }
+        throw err
+      }
+    },
+    [isLive, productions, persistDemo],
+  )
+
+  const reportHomypackError = useCallback(
+    async (groupId: string, errorMessage: string, productionId?: string) => {
+      const u = actor()
+      await reportLayoutingApiError(groupId, errorMessage)
+      if (productionId) {
+        const patch: Partial<PondProduction> = {
+          homypackSyncStatus: 'error',
+          homypackSyncError: `[Dilaporkan ke HOMYPACK] ${errorMessage}`,
+          updatedBy: u.id,
+          updatedAt: nowIso(),
+        }
+        if (isLive && db) {
+          await updateDoc(
+            doc(db, 'pond_productions', productionId),
+            stripUndefinedDeep({ ...patch, updatedAt: serverTimestamp() }),
+          ).catch(() => undefined)
+        } else {
+          setProductions((prev) => {
+            const next = prev.map((p) => (p.id === productionId ? { ...p, ...patch } : p))
+            persistDemo({ productions: next })
+            return next
+          })
+        }
+      }
+    },
+    [isLive, persistDemo],
   )
 
   const updateProduction = useCallback(
@@ -2830,6 +3110,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       logout,
       loginAsDemo,
       createProduction,
+      syncHomypackMarkUsed,
+      reportHomypackError,
       updateProduction,
       completeProduction,
       cancelProduction,
@@ -2862,7 +3144,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       user, employees, customers, customerPriceHistory, productions, targets, auditLogs,
       weeklyInvoices, whatsappLogs, billingSettings, billingAuditLogs, adminNotifications,
       loading, isLive,
-      login, loginWithGoogle, registerWithEmail, logout, loginAsDemo, createProduction, updateProduction,
+      login, loginWithGoogle, registerWithEmail, logout, loginAsDemo, createProduction, syncHomypackMarkUsed, reportHomypackError, updateProduction,
       completeProduction, cancelProduction, deleteProduction, createEmployee,
       updateEmployee, setEmployeeActive, resetEmployeePassword, requestPasswordReset, addCustomer,
       createCustomer, updateCustomer, deleteCustomer, updateCustomerPrice,

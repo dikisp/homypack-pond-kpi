@@ -44,6 +44,7 @@ import {
   isValidPricePer1000,
   sumRoundedJobSubtotals,
 } from './pondPricing.ts'
+import { handleLayoutingProxyRequest } from '../../../server/homypackLayoutingService.ts'
 
 export interface WorkerEnv {
   FIREBASE_PROJECT_ID: string
@@ -53,6 +54,8 @@ export interface WorkerEnv {
   ALLOWED_ORIGINS?: string
   APP_PUBLIC_URL?: string
   WORKER_ADMIN_SECRET?: string
+  HOMYPACK_API_BASE_URL?: string
+  HOMYPACK_API_TOKEN?: string
 }
 
 type FsClient = ReturnType<typeof createFirestoreRestClient>
@@ -985,6 +988,33 @@ async function authenticateOwnerOrSecret(
   return { uid: verified.uid, name: String(emp.name ?? 'Owner') }
 }
 
+async function authenticateLayoutingActor(
+  request: Request,
+  env: WorkerEnv,
+): Promise<{ uid: string; name: string }> {
+  const secretHeader = request.headers.get('X-Worker-Secret') ?? ''
+  if (env.WORKER_ADMIN_SECRET && secretHeader === env.WORKER_ADMIN_SECRET) {
+    return { uid: 'worker-admin', name: 'Worker Admin Secret' }
+  }
+  const authHeader = request.headers.get('Authorization') ?? ''
+  const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : ''
+  if (!idToken) {
+    throw new Error('Header Authorization Bearer Firebase ID Token diperlukan.')
+  }
+  const accessToken = await getGoogleAccessToken(
+    env.FIREBASE_CLIENT_EMAIL,
+    env.FIREBASE_PRIVATE_KEY,
+  )
+  const fs = createFirestoreRestClient(env.FIREBASE_PROJECT_ID, accessToken)
+  const verified = await verifyFirebaseIdToken(env.FIREBASE_PROJECT_ID, accessToken, idToken)
+  const empSnap = await fs.getDoc(`employees/${verified.uid}`)
+  const emp = empSnap?.data
+  if (!emp || emp.isActive !== true || (emp.role !== 'owner' && emp.role !== 'operator')) {
+    throw new Error('Hanya Owner atau Operator aktif yang dapat mengakses Layouting HOMYPACK.')
+  }
+  return { uid: verified.uid, name: String(emp.name ?? 'Operator') }
+}
+
 export default {
   async scheduled(_event: ScheduledEvent, env: WorkerEnv, ctx: ExecutionContext): Promise<void> {
     ctx.waitUntil(
@@ -1011,6 +1041,31 @@ export default {
         }),
         { status: 200, headers: { ...cors, 'Content-Type': 'application/json' } },
       )
+    }
+
+    // Proxy REST API HOMYPACK Layouting (menyimpan HOMYPACK_API_TOKEN aman di Worker Secret)
+    if (url.pathname === '/layouting/health' || url.pathname.startsWith('/layouting/groups')) {
+      try {
+        if (url.pathname !== '/layouting/health') {
+          await authenticateLayoutingActor(request, env)
+        }
+        return await handleLayoutingProxyRequest(
+          request,
+          {
+            baseUrl: env.HOMYPACK_API_BASE_URL ?? '',
+            apiToken: env.HOMYPACK_API_TOKEN ?? '',
+          },
+          '/layouting',
+          cors,
+        )
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Gagal mengakses proxy layouting.'
+        const status = msg.includes('Token') || msg.includes('Authorization') || msg.includes('Owner') ? 403 : 500
+        return new Response(JSON.stringify({ ok: false, error: msg }), {
+          status,
+          headers: { ...cors, 'Content-Type': 'application/json' },
+        })
+      }
     }
 
     // Endpoint Publik Customer (tanpa login, dilindungi token unik kriptografis per invoice)

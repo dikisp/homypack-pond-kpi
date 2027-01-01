@@ -22,6 +22,7 @@ import {
 import {
   AlertBox,
   Avatar,
+  Badge,
   EmptyState,
   Modal,
   PageHeader,
@@ -40,6 +41,7 @@ export default function Riwayat() {
   const {
     user, productions, employees, auditLogs,
     completeProduction, cancelProduction, deleteProduction,
+    syncHomypackMarkUsed, reportHomypackError,
   } = useApp()
   const { showPopup } = useFeedback()
   const [searchParams] = useSearchParams()
@@ -362,8 +364,22 @@ export default function Riwayat() {
                       </td>
                       <td>
                         <p className="font-medium text-ink">{p.productName}</p>
-                        <p className="mt-0.5 flex items-center gap-1.5 text-xs text-ink-subtle">
+                        <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-ink-subtle">
                           {p.customerName} <TypeBadge type={p.customerType} />
+                          {p.homypackGroupId && (
+                            <Badge
+                              tone={
+                                p.homypackSyncStatus === 'pending_mark_used' ||
+                                p.homypackSyncStatus === 'error'
+                                  ? 'warning'
+                                  : p.homypackSyncStatus === 'conflict'
+                                    ? 'danger'
+                                    : 'brand'
+                              }
+                            >
+                              {p.homypackGroupId} (v{p.homypackVersion ?? 1})
+                            </Badge>
+                          )}
                         </p>
                       </td>
                       <td className="whitespace-nowrap text-[13px]">
@@ -509,6 +525,90 @@ export default function Riwayat() {
             {detail.status === 'cancelled' && detail.cancelReason && (
               <AlertBox tone="rose">
                 Alasan dibatalkan: <b>{detail.cancelReason}</b>
+              </AlertBox>
+            )}
+            {detail.homypackGroupId && (
+              <AlertBox
+                tone={
+                  detail.homypackSyncStatus === 'pending_mark_used' ||
+                  detail.homypackSyncStatus === 'error'
+                    ? 'amber'
+                    : detail.homypackSyncStatus === 'conflict'
+                      ? 'rose'
+                      : 'sky'
+                }
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-semibold">
+                      Integrasi Layouting HOMYPACK: {detail.homypackGroupId} (v
+                      {detail.homypackVersion ?? 1})
+                    </p>
+                    <p className="mt-0.5 font-mono text-xs">
+                      Produk: {detail.homypackProductId} · Ref: {detail.pondJobRef || '—'} · Status:{' '}
+                      {detail.homypackSyncStatus || 'synced'}
+                    </p>
+                    {detail.homypackSyncError && (
+                      <p className="mt-0.5 text-xs">{detail.homypackSyncError}</p>
+                    )}
+                  </div>
+                  {(detail.homypackSyncStatus === 'pending_mark_used' ||
+                    detail.homypackSyncStatus === 'error') && (
+                    <div className="flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={async () => {
+                          setBusy(true)
+                          setModalError('')
+                          try {
+                            const updated = await syncHomypackMarkUsed(detail.id)
+                            setDetail(updated)
+                            showPopup({
+                              title: 'Sync HOMYPACK Berhasil',
+                              message: `Ref ${updated.pondJobRef} tersinkron ke HOMYPACK.`,
+                              tone: 'success',
+                            })
+                          } catch (e) {
+                            setModalError(e instanceof Error ? e.message : 'Gagal retry sync.')
+                          } finally {
+                            setBusy(false)
+                          }
+                        }}
+                        className="btn-primary h-8 px-3 text-xs"
+                      >
+                        Retry Sync
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={async () => {
+                          if (!detail.homypackGroupId) return
+                          setBusy(true)
+                          try {
+                            await reportHomypackError(
+                              detail.homypackGroupId,
+                              detail.homypackSyncError || 'Gagal sinkronisasi dari ERP Pond',
+                              detail.id,
+                            )
+                            showPopup({
+                              title: 'Error Dilaporkan ke HOMYPACK',
+                              message: `Kelompok ${detail.homypackGroupId} dilaporkan ke dashboard HOMYPACK.`,
+                              tone: 'warning',
+                            })
+                          } catch (e) {
+                            setModalError(e instanceof Error ? e.message : 'Gagal lapor error.')
+                          } finally {
+                            setBusy(false)
+                          }
+                        }}
+                        className="btn-secondary h-8 px-3 text-xs"
+                      >
+                        Lapor Error
+                      </button>
+                    </div>
+                  )}
+                </div>
               </AlertBox>
             )}
 
