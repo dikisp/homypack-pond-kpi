@@ -1,6 +1,7 @@
 name = "homypack-weekly-billing-worker"
 main = "src/index.ts"
 compatibility_date = "2025-12-01"
+compatibility_flags = ["global_fetch_strictly_public"]
 
 [vars]
 FIREBASE_PROJECT_ID = "affiliate-kpi-7fc41"
