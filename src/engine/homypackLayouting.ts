@@ -28,6 +28,8 @@ export interface LayoutingGroup {
   pond_used_at: number | null
   created_at: number
   updated_at: number
+  cancelled?: boolean
+  cancel_state?: string
   cancel_requested?: boolean
   cancellation_status?: string | null
   cancel_reason?: string | null
@@ -447,5 +449,36 @@ export function mapLayoutingGroupToFormPatch(group: LayoutingGroup) {
     homypackGroupId: group.group_id,
     homypackProductId: HOMYPACK_GROUP_PRODUCT_SENTINEL,
     homypackVersion: version,
+  }
+}
+
+/** Mendeteksi permintaan pembatalan dari berbagai variasi field payload HOMYPACK API (`cancel_state`, `cancelled`, `cancel_requested`, `status`). */
+export function extractGroupCancelRequest(group: LayoutingGroup): {
+  reason: string
+  requestedBy: string
+  cancelState: string
+  finalCancelled: boolean
+} | null {
+  const cs = String(group.cancel_state ?? '').trim().toLowerCase()
+  const status = String(group.status ?? '').trim().toLowerCase()
+  const cStatus = String(group.cancellation_status ?? '').trim().toLowerCase()
+  if (cs === 'rejected' || cs === 'declined') return null
+
+  const hasCancelState = cs !== '' && cs !== 'none'
+  const isFinalCancelled = Boolean(group.cancelled) || status === 'cancelled' || cs === 'approved' || cs === 'cancelled'
+  const wantsCancel =
+    Boolean(group.cancel_requested) ||
+    hasCancelState ||
+    isFinalCancelled ||
+    status === 'cancel_requested' ||
+    status === 'pending_cancel' ||
+    cStatus === 'pending'
+
+  if (!wantsCancel) return null
+  return {
+    reason: String(group.cancel_reason ?? '').trim() || 'Permintaan pembatalan dari HOMYPACK Layouting',
+    requestedBy: String(group.cancel_requested_by ?? '').trim() || 'HOMYPACK Layouting',
+    cancelState: cs || status || (group.cancelled ? 'cancelled' : 'pending'),
+    finalCancelled: isFinalCancelled && (!hasCancelState || cs === 'approved' || cs === 'cancelled'),
   }
 }

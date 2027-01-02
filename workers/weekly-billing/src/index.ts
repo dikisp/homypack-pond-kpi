@@ -1051,7 +1051,9 @@ export default {
       url.pathname.startsWith('/api/erp-pond/') ||
       url.pathname.startsWith('/erp-pond/') ||
       url.pathname === '/cancel-request' ||
+      url.pathname === '/cancel' ||
       url.pathname === '/api/cancel-request' ||
+      url.pathname === '/api/cancel' ||
       url.pathname.startsWith('/cancel-requests') ||
       url.pathname.startsWith('/api/cancel-requests')
     ) {

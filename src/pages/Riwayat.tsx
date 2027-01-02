@@ -204,7 +204,7 @@ export default function Riwayat() {
       const msg =
         res.added > 0
           ? `Ditemukan ${res.added} permintaan pembatalan baru dari HOMYPACK (dicek ${res.checked} grup).`
-          : `Sudah dicek ${res.checked} grup HOMYPACK — belum ada permintaan pembatalan baru di endpoint /groups.`
+          : `Sudah dicek ${res.checked} grup HOMYPACK — belum ada permintaan pembatalan baru (${res.summary || 'tidak ada grup'}).`
       setNotice(msg)
       showPopup({
         title: 'Cek Pembatalan HOMYPACK',

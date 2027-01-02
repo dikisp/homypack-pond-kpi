@@ -69,9 +69,13 @@ export async function handleReversePondApiRequest(
   const isCancelPostPath =
     request.method === 'POST' &&
     (path === '/api/pond/cancel-request' ||
+      path === '/api/pond/cancel' ||
       path === '/cancel-request' ||
+      path === '/cancel' ||
       path === '/api/cancel-request' ||
+      path === '/api/cancel' ||
       path === '/api/erp-pond/cancel-request' ||
+      path === '/api/erp-pond/cancel' ||
       Boolean(cancelPostGroupMatch))
 
   if (isCancelPostPath) {

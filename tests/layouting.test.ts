@@ -8,6 +8,7 @@ import {
 import {
   HOMYPACK_GROUP_PRODUCT_SENTINEL,
   buildPondJobRef,
+  extractGroupCancelRequest,
   findDuplicateHomypackJob,
   mapLayoutingGroupToFormPatch,
   mapLayoutingProductToFormPatch,
@@ -206,6 +207,40 @@ test('Homypack Layouting helpers map product fields and detect (group_id, produc
   assert.equal(multiItemGroupPatch.bottomLength, 12)
   assert.equal(multiItemGroupPatch.bottomWidth, 20)
   assert.equal(multiItemGroupPatch.homypackProductId, HOMYPACK_GROUP_PRODUCT_SENTINEL)
+
+  assert.equal(
+    extractGroupCancelRequest({
+      group_id: 'LAY-2027-0007',
+      version: 1,
+      status: 'used_by_pond',
+      pond_used: true,
+      pond_used_at: 1,
+      cancelled: false,
+      cancel_state: 'none',
+      cancel_reason: '',
+      created_at: 1,
+      updated_at: 1,
+      products: [],
+    }),
+    null,
+  )
+
+  const pendingCancel = extractGroupCancelRequest({
+    group_id: 'LAY-2027-0004',
+    version: 1,
+    status: 'used_by_pond',
+    pond_used: true,
+    pond_used_at: 1,
+    cancelled: false,
+    cancel_state: 'pending_pond_confirm',
+    cancel_reason: 'Salah jumlah lembar',
+    created_at: 1,
+    updated_at: 1,
+    products: [],
+  })
+  assert.ok(pendingCancel)
+  assert.equal(pendingCancel.reason, 'Salah jumlah lembar')
+  assert.equal(pendingCancel.cancelState, 'pending_pond_confirm')
 })
 
 test('Reverse ERP Pond API handles POST /api/pond/cancel-request & GET status for LAY-2027-0004', async () => {

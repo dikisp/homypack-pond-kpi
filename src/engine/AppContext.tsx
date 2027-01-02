@@ -80,6 +80,7 @@ import {
   HomypackApiError,
   buildPondJobRef,
   confirmLayoutingCancellation,
+  extractGroupCancelRequest,
   findDuplicateHomypackJob,
   getLayoutingGroups,
   markLayoutingUsed,
@@ -173,7 +174,7 @@ interface AppState {
   createProduction: (input: ProductionInput) => Promise<PondProduction>
   syncHomypackMarkUsed: (productionId: string) => Promise<PondProduction>
   reportHomypackError: (groupId: string, errorMessage: string, productionId?: string) => Promise<void>
-  syncHomypackCancelRequestsFromGroups: () => Promise<{ checked: number; added: number }>
+  syncHomypackCancelRequestsFromGroups: () => Promise<{ checked: number; added: number; summary: string }>
   registerManualHomypackCancelRequest: (payload: {
     groupId: string
     version?: number
@@ -1712,27 +1713,32 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const res = await getLayoutingGroups({ status: 'all', include_used: true, limit: 100 })
     const groups = res.groups ?? []
     let added = 0
+    const summaryParts: string[] = []
     for (const g of groups) {
-      const wantsCancel = Boolean(
-        g.cancel_requested ||
-          g.status === 'cancel_requested' ||
-          g.status === 'pending_cancel' ||
-          g.cancellation_status === 'pending',
+      summaryParts.push(`${g.group_id} (${g.status}, cancel_state=${g.cancel_state ?? 'none'})`)
+      const cancelInfo = extractGroupCancelRequest(g)
+      if (!cancelInfo) continue
+      const hasActivePondJob = productions.some(
+        (p) =>
+          p.status !== 'cancelled' &&
+          p.homypackGroupId === g.group_id &&
+          (p.homypackVersion ?? 1) === Number(g.version || 1),
       )
-      if (!wantsCancel) continue
+      if (cancelInfo.finalCancelled && !hasActivePondJob) continue
+
       const reqId = `cancel_${g.group_id.replace(/[^a-zA-Z0-9_-]/g, '_')}_v${Number(g.version || 1)}`
       if (!homypackCancelRequests.some((r) => r.id === reqId)) {
         await registerManualHomypackCancelRequest({
           groupId: g.group_id,
           version: g.version,
-          reason: g.cancel_reason || 'Permintaan pembatalan dari HOMYPACK Layouting',
-          requestedBy: g.cancel_requested_by || 'HOMYPACK Layouting',
+          reason: cancelInfo.reason,
+          requestedBy: cancelInfo.requestedBy,
         })
         added += 1
       }
     }
-    return { checked: groups.length, added }
-  }, [homypackCancelRequests, registerManualHomypackCancelRequest])
+    return { checked: groups.length, added, summary: summaryParts.join(' · ') }
+  }, [homypackCancelRequests, productions, registerManualHomypackCancelRequest])
 
   const approveHomypackCancelRequest = useCallback(
     async (requestId: string, note = '') => {
