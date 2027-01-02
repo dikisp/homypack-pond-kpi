@@ -6,14 +6,14 @@ import { fmtRupiah } from '../engine/billing'
 import { areDimensionsEqual, calculatePondJobCost, calculateTotalLC } from '../engine/pondPricing'
 import type { CustomerType, PondProduction, ProductionInput, ProductionStatus } from '../engine/types'
 import {
+  HOMYPACK_GROUP_PRODUCT_SENTINEL,
   HomypackApiError,
   checkLayoutingHealth,
   findDuplicateHomypackJob,
-  getLayoutingGroupProducts,
+  getLayoutingGroup,
   getLayoutingGroups,
-  mapLayoutingProductToFormPatch,
+  mapLayoutingGroupToFormPatch,
   type LayoutingGroup,
-  type LayoutingProduct,
 } from '../engine/homypackLayouting'
 import { AlertBox, Badge, Modal, PageHeader, StatusBadge } from '../components/ui'
 import { useFeedback } from '../components/FeedbackPopup'
@@ -139,16 +139,11 @@ export default function InputProduksi() {
   const [hpModalOpen, setHpModalOpen] = useState(false)
   const [hpBusy, setHpBusy] = useState(false)
   const [hpError, setHpError] = useState('')
-  const [hpBatchNotice, setHpBatchNotice] = useState('')
   const [hpHealth, setHpHealth] = useState<{ ok: boolean; label: string } | null>(null)
   const [hpStatusFilter, setHpStatusFilter] = useState<'ready' | 'all'>('ready')
   const [hpGroups, setHpGroups] = useState<LayoutingGroup[]>([])
   const [hpActiveGroupId, setHpActiveGroupId] = useState('')
-  const [hpCheckedIds, setHpCheckedIds] = useState<string[]>([])
-  const [hpBatchType, setHpBatchType] = useState<CustomerType>('internal')
-  const [hpBatchCustomerId, setHpBatchCustomerId] = useState('')
-  const [hpBatchCustomerName, setHpBatchCustomerName] = useState('Internal HOMYPACK')
-  const [hpBatchStatus, setHpBatchStatus] = useState<'pending' | 'in_progress'>('in_progress')
+  const [hpLookupGroupId, setHpLookupGroupId] = useState('')
 
   /* jam realtime hanya untuk tampilan label "jam mulai otomatis" */
   useEffect(() => {
@@ -303,7 +298,6 @@ export default function InputProduksi() {
       const nextGroupId =
         list.find((g) => g.group_id === hpActiveGroupId)?.group_id ?? list[0]?.group_id ?? ''
       setHpActiveGroupId(nextGroupId)
-      setHpCheckedIds([])
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Gagal memuat daftar layouting HOMYPACK.'
       setHpError(msg)
@@ -315,54 +309,74 @@ export default function InputProduksi() {
 
   const openLayoutingModal = async () => {
     setHpModalOpen(true)
-    setHpBatchNotice('')
     setHpError('')
-    setHpBatchType(customerType)
-    setHpBatchCustomerId(customerMode === 'master' ? customerId : '')
-    setHpBatchCustomerName(
-      customerMode === 'master'
-        ? customers.find((c) => c.id === customerId)?.name || 'Internal HOMYPACK'
-        : customerName || (customerType === 'internal' ? 'Internal HOMYPACK' : ''),
-    )
     await loadLayoutingData(hpStatusFilter)
   }
 
   const selectLayoutingGroup = async (groupId: string) => {
     setHpActiveGroupId(groupId)
-    setHpCheckedIds([])
     setHpError('')
     try {
-      const res = await getLayoutingGroupProducts(groupId)
+      const res = await getLayoutingGroup(groupId)
+      const fetched = res.group
       setHpGroups((prev) =>
-        prev.map((g) =>
-          g.group_id === groupId
-            ? { ...g, version: res.version, status: res.status, pond_used: res.pond_used, products: res.products }
-            : g,
-        ),
+        prev.map((g) => (g.group_id === groupId ? fetched : g)),
       )
     } catch (err) {
-      setHpError(err instanceof Error ? err.message : 'Gagal mengambil detail produk kelompok.')
+      setHpError(err instanceof Error ? err.message : 'Gagal mengambil detail kelompok.')
     }
   }
 
-  const applyLayoutingProductToForm = (group: LayoutingGroup, product: LayoutingProduct) => {
+  const lookupLayoutingByGroupId = async () => {
+    const cleanId = hpLookupGroupId.trim()
+    if (!cleanId) {
+      setHpError('Masukkan Group ID terlebih dahulu (mis. LAY-2027-0001).')
+      return
+    }
+    setHpBusy(true)
+    setHpError('')
+    try {
+      const res = await getLayoutingGroup(cleanId)
+      const fetched = res.group
+      setHpGroups((prev) => {
+        const rest = prev.filter((g) => g.group_id !== fetched.group_id)
+        return [fetched, ...rest]
+      })
+      setHpActiveGroupId(fetched.group_id)
+      setHpHealth({ ok: true, label: 'Server HOMYPACK Aktif' })
+    } catch (err) {
+      setHpError(
+        err instanceof Error
+          ? err.message
+          : `Group ID "${cleanId}" tidak ditemukan di server HOMYPACK.`,
+      )
+    } finally {
+      setHpBusy(false)
+    }
+  }
+
+  const applyLayoutingGroupToForm = (group: LayoutingGroup) => {
     const dup = findDuplicateHomypackJob(
       productions,
       group.group_id,
-      product.product_id,
+      HOMYPACK_GROUP_PRODUCT_SENTINEL,
       group.version,
     )
     if (dup) {
       setHpError(
-        `Duplikasi dicegah: produk "${product.product_name}" (${group.group_id} v${group.version}) sudah ada di ERP Pond.`,
+        `Duplikasi dicegah: grup "${group.group_id}" (v${group.version}) sudah pernah dibuat di ERP Pond (${dup.pondJobRef || dup.id}).`,
       )
       return
     }
-    if (product.pond_used) {
-      setHpError(`Produk "${product.product_name}" sudah berstatus dipakai Pond di HOMYPACK.`)
+    if (group.pond_used || group.status === 'used_by_pond') {
+      setHpError(`Kelompok "${group.group_id}" sudah berstatus dipakai Pond di HOMYPACK.`)
       return
     }
-    const patch = mapLayoutingProductToFormPatch(group, product)
+    if (group.status === 'cancelled') {
+      setHpError(`Kelompok "${group.group_id}" berstatus dibatalkan di HOMYPACK.`)
+      return
+    }
+    const patch = mapLayoutingGroupToFormPatch(group)
     setProductName(patch.productName)
     setSheetQuantity(String(patch.sheetQuantity))
     if (UP_PRESETS.includes(patch.upCount)) {
@@ -379,6 +393,9 @@ export default function InputProduksi() {
     setBottomManualOverride(
       !areDimensionsEqual(patch.topLength, patch.topWidth, patch.bottomLength, patch.bottomWidth),
     )
+    if (!notes.trim()) {
+      setNotes(patch.notes)
+    }
     setSelectedHomypack({
       groupId: patch.homypackGroupId,
       productId: patch.homypackProductId,
@@ -388,97 +405,10 @@ export default function InputProduksi() {
     setPendingSyncProd(null)
     setHpModalOpen(false)
     showPopup({
-      title: 'Data Diisi dari Layouting HOMYPACK',
-      message: `Produk "${patch.productName}" (${group.group_id} · ${fmtNum(patch.sheetQuantity)} lbr · ${patch.upCount} Up) otomatis mengisi form.`,
+      title: 'Hasil Grouping Diisi ke Form',
+      message: `Grup ${group.group_id} (v${group.version} · ${fmtNum(patch.sheetQuantity)} lbr · ${patch.upCount} Up) otomatis mengisi form.`,
       tone: 'success',
     })
-  }
-
-  const handleBatchImportHomypack = async () => {
-    const group = hpGroups.find((g) => g.group_id === hpActiveGroupId)
-    if (!group) return
-    const selectedProducts = group.products.filter((p) => hpCheckedIds.includes(p.product_id))
-    if (selectedProducts.length === 0) {
-      setHpError('Pilih minimal 1 produk untuk diimpor.')
-      return
-    }
-    const resolvedCustName = hpBatchCustomerId
-      ? customers.find((c) => c.id === hpBatchCustomerId)?.name ?? hpBatchCustomerName
-      : hpBatchCustomerName.trim() || (hpBatchType === 'internal' ? 'Internal HOMYPACK' : '')
-    if (!resolvedCustName) {
-      setHpError('Pilih atau isi nama pemilik barang / customer sebelum impor batch.')
-      return
-    }
-
-    setHpBusy(true)
-    setHpError('')
-    setHpBatchNotice('')
-    let syncedCount = 0
-    let pendingCount = 0
-    const conflicts: string[] = []
-    let lastPending: PondProduction | null = null
-
-    for (const p of selectedProducts) {
-      const patch = mapLayoutingProductToFormPatch(group, p)
-      try {
-        const created = await createProduction({
-          productName: patch.productName,
-          customerId: hpBatchCustomerId || undefined,
-          customerName: resolvedCustName,
-          customerType: hpBatchType,
-          topLength: patch.topLength,
-          topWidth: patch.topWidth,
-          bottomLength: patch.bottomLength,
-          bottomWidth: patch.bottomWidth,
-          upCount: patch.upCount,
-          sheetQuantity: patch.sheetQuantity,
-          actualOutput: 0,
-          rejectQuantity: 0,
-          notes: `Diimpor dari Layouting HOMYPACK ${group.group_id} (v${group.version})`,
-          status: hpBatchStatus,
-          homypackGroupId: patch.homypackGroupId,
-          homypackProductId: patch.homypackProductId,
-          homypackVersion: patch.homypackVersion,
-        })
-        if (created.homypackSyncStatus === 'pending_mark_used') {
-          pendingCount += 1
-          lastPending = created
-        } else {
-          syncedCount += 1
-        }
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Gagal impor'
-        conflicts.push(`${p.product_name}: ${msg}`)
-      }
-    }
-
-    setHpBusy(false)
-    setHpCheckedIds([])
-    if (lastPending) setPendingSyncProd(lastPending)
-
-    await loadLayoutingData(hpStatusFilter).catch(() => undefined)
-
-    const summary = [
-      syncedCount > 0 ? `${syncedCount} pekerjaan tersimpan & tersinkron ke HOMYPACK` : '',
-      pendingCount > 0 ? `${pendingCount} tersimpan menunggu retry mark-used` : '',
-      conflicts.length > 0 ? `${conflicts.length} ditolak/konflik` : '',
-    ]
-      .filter(Boolean)
-      .join(' · ')
-
-    if (conflicts.length > 0) {
-      setHpError(`${summary}\n• ${conflicts.join('\n• ')}`)
-    } else {
-      setHpModalOpen(false)
-      setSuccess(`Impor Batch Layouting ${group.group_id}: ${summary}.`)
-      showPopup({
-        title: 'Impor Batch HOMYPACK Selesai',
-        message: `${summary}.`,
-        tone: pendingCount > 0 ? 'warning' : 'success',
-        linkLabel: 'Lihat Riwayat',
-        linkTo: '/riwayat',
-      })
-    }
   }
 
   const handleRetryPendingSync = async () => {
@@ -1310,8 +1240,8 @@ export default function InputProduksi() {
       <Modal
         open={hpModalOpen}
         onClose={() => !hpBusy && setHpModalOpen(false)}
-        title="Ambil dari Layouting HOMYPACK"
-        subtitle="Pilih kelompok layout & produk untuk mengisi form otomatis (1 produk) atau impor beberapa produk sekaligus."
+        title="Ambil Hasil Grouping Layouting HOMYPACK"
+        subtitle="Ambil langsung per Group ID (hasil grouping layout) untuk mengisi form ERP Pond otomatis dan menandai grup terpakai."
         wide
       >
         <div className="space-y-4">
@@ -1343,12 +1273,35 @@ export default function InputProduksi() {
             </button>
           </div>
 
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              className="input-sm flex-1 font-mono text-xs"
+              placeholder="Cari / ambil langsung berdasarkan Group ID (mis. LAY-2027-0001)…"
+              value={hpLookupGroupId}
+              onChange={(e) => setHpLookupGroupId(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  lookupLayoutingByGroupId()
+                }
+              }}
+            />
+            <button
+              type="button"
+              disabled={hpBusy}
+              onClick={lookupLayoutingByGroupId}
+              className="btn-outline h-8 px-3 text-xs"
+            >
+              Cari Group ID
+            </button>
+          </div>
+
           {hpError && (
             <AlertBox tone="rose">
               <span className="whitespace-pre-line">{hpError}</span>
             </AlertBox>
           )}
-          {hpBatchNotice && <AlertBox tone="emerald">{hpBatchNotice}</AlertBox>}
 
           {hpGroups.length === 0 ? (
             <div className="rounded-lg border border-line bg-surface-muted p-6 text-center text-sm text-ink-subtle">
@@ -1395,190 +1348,103 @@ export default function InputProduksi() {
                 </div>
               </div>
 
-              {/* Daftar Produk dalam Kelompok Terpilih */}
+              {/* Ringkasan Hasil Grouping Terpilih */}
               <div className="space-y-3 lg:col-span-3">
                 {(() => {
                   const activeGroup = hpGroups.find((g) => g.group_id === hpActiveGroupId)
                   if (!activeGroup) return null
-                  const selectableIds = activeGroup.products
-                    .filter(
-                      (p) =>
-                        !p.pond_used &&
-                        !findDuplicateHomypackJob(
-                          productions,
-                          activeGroup.group_id,
-                          p.product_id,
-                          activeGroup.version,
-                        ),
-                    )
-                    .map((p) => p.product_id)
+                  const localDup = findDuplicateHomypackJob(
+                    productions,
+                    activeGroup.group_id,
+                    HOMYPACK_GROUP_PRODUCT_SENTINEL,
+                    activeGroup.version,
+                  )
+                  const groupDisabled = Boolean(
+                    activeGroup.pond_used ||
+                      activeGroup.status === 'used_by_pond' ||
+                      activeGroup.status === 'cancelled' ||
+                      localDup,
+                  )
+                  const patch = mapLayoutingGroupToFormPatch(activeGroup)
 
                   return (
                     <>
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <p className="text-xs font-semibold uppercase tracking-wide text-ink-muted">
-                          Produk di {activeGroup.group_id} ({activeGroup.products.length})
-                        </p>
-                        {selectableIds.length > 1 && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setHpCheckedIds((prev) =>
-                                prev.length === selectableIds.length ? [] : selectableIds,
-                              )
-                            }
-                            className="text-xs font-medium text-brand-700 hover:underline"
-                          >
-                            {hpCheckedIds.length === selectableIds.length
-                              ? 'Batal Pilih Semua'
-                              : `Pilih Semua (${selectableIds.length})`}
-                          </button>
-                        )}
+                        <div>
+                          <p className="text-xs font-semibold uppercase tracking-wide text-ink-muted">
+                            Hasil Grouping: {activeGroup.group_id}
+                          </p>
+                          <p className="text-xs text-ink-subtle">
+                            Versi {activeGroup.version} · {activeGroup.products.length} item di dalam grup
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={groupDisabled || hpBusy}
+                          onClick={() => applyLayoutingGroupToForm(activeGroup)}
+                          className="btn-primary h-9 px-4 text-xs"
+                        >
+                          Ambil Hasil Grouping ke Form
+                        </button>
                       </div>
 
-                      <div className="max-h-60 space-y-2 overflow-y-auto pr-1">
-                        {activeGroup.products.map((p) => {
-                          const localDup = findDuplicateHomypackJob(
-                            productions,
-                            activeGroup.group_id,
-                            p.product_id,
-                            activeGroup.version,
-                          )
-                          const disabled = Boolean(p.pond_used || localDup)
-                          const checked = hpCheckedIds.includes(p.product_id)
-                          return (
+                      {localDup && (
+                        <AlertBox tone="amber">
+                          Grup ini sudah ada di ERP Pond ({localDup.pondJobRef || localDup.id}).
+                        </AlertBox>
+                      )}
+                      {activeGroup.pond_used && !localDup && (
+                        <AlertBox tone="amber">
+                          Grup ini sudah berstatus <b>used_by_pond</b> di server HOMYPACK.
+                        </AlertBox>
+                      )}
+
+                      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                        <div className="rounded-lg border border-line bg-surface-muted px-3 py-2">
+                          <p className="text-[11px] text-ink-muted">Lembar Cetak</p>
+                          <p className="mt-0.5 text-sm font-semibold text-ink tabular-nums">
+                            {fmtNum(patch.sheetQuantity)} lbr
+                          </p>
+                        </div>
+                        <div className="rounded-lg border border-line bg-surface-muted px-3 py-2">
+                          <p className="text-[11px] text-ink-muted">Total Up</p>
+                          <p className="mt-0.5 text-sm font-semibold text-ink tabular-nums">
+                            {patch.upCount} Up
+                          </p>
+                        </div>
+                        <div className="rounded-lg border border-line bg-surface-muted px-3 py-2">
+                          <p className="text-[11px] text-ink-muted">Ukuran Atas</p>
+                          <p className="mt-0.5 text-sm font-semibold text-ink tabular-nums">
+                            {patch.topLength}×{patch.topWidth} cm
+                          </p>
+                        </div>
+                        <div className="rounded-lg border border-line bg-surface-muted px-3 py-2">
+                          <p className="text-[11px] text-ink-muted">Ukuran Bawah</p>
+                          <p className="mt-0.5 text-sm font-semibold text-ink tabular-nums">
+                            {patch.bottomLength}×{patch.bottomWidth} cm
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="rounded-lg border border-line bg-surface p-3">
+                        <p className="mb-2 text-xs font-medium text-ink-muted">
+                          Rincian Item di dalam Grup ({activeGroup.products.length})
+                        </p>
+                        <div className="max-h-48 space-y-1.5 overflow-y-auto pr-1">
+                          {activeGroup.products.map((p) => (
                             <div
                               key={p.product_id}
-                              className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2.5 ${
-                                disabled
-                                  ? 'border-line bg-surface-muted opacity-65'
-                                  : 'border-line bg-surface'
-                              }`}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-surface-muted px-2.5 py-1.5 text-xs"
                             >
-                              <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5">
-                                <input
-                                  type="checkbox"
-                                  disabled={disabled}
-                                  checked={checked}
-                                  onChange={(e) => {
-                                    setHpCheckedIds((prev) =>
-                                      e.target.checked
-                                        ? [...prev, p.product_id]
-                                        : prev.filter((id) => id !== p.product_id),
-                                    )
-                                  }}
-                                  className="mt-1 h-4 w-4 rounded border-slate-300"
-                                />
-                                <div className="min-w-0">
-                                  <p className="truncate text-sm font-medium text-ink">
-                                    {p.product_name}
-                                  </p>
-                                  <p className="text-xs text-ink-subtle tabular-nums">
-                                    {fmtNum(p.print_sheets)} lbr · {p.up} Up · Atas {p.top_length}×
-                                    {p.top_width} · Bawah {p.bottom_length}×{p.bottom_width} cm
-                                  </p>
-                                  {localDup && (
-                                    <p className="mt-0.5 text-[11px] font-medium text-amber-700">
-                                      Sudah ada di ERP Pond ({localDup.pondJobRef || localDup.id})
-                                    </p>
-                                  )}
-                                  {p.pond_used && !localDup && (
-                                    <p className="mt-0.5 text-[11px] font-medium text-slate-600">
-                                      Sudah ditandai terpakai di HOMYPACK
-                                    </p>
-                                  )}
-                                </div>
-                              </label>
-                              <button
-                                type="button"
-                                disabled={disabled || hpBusy}
-                                onClick={() => applyLayoutingProductToForm(activeGroup, p)}
-                                className="btn-outline h-8 shrink-0 px-3 text-xs"
-                              >
-                                Isi ke Form
-                              </button>
+                              <span className="font-medium text-ink">{p.product_name}</span>
+                              <span className="text-ink-subtle tabular-nums">
+                                {fmtNum(p.print_sheets)} lbr · {p.up} Up · {p.top_length}×{p.top_width} /{' '}
+                                {p.bottom_length}×{p.bottom_width} cm
+                              </span>
                             </div>
-                          )
-                        })}
-                      </div>
-
-                      {hpCheckedIds.length > 0 && (
-                        <div className="space-y-2.5 rounded-lg border border-brand-200 bg-brand-50/60 p-3">
-                          <p className="text-xs font-semibold text-brand-700">
-                            Impor Batch ({hpCheckedIds.length} produk terpilih)
-                          </p>
-                          <div className="grid gap-2 sm:grid-cols-3">
-                            <select
-                              className="input-sm"
-                              value={hpBatchType}
-                              onChange={(e) => {
-                                const nextType = e.target.value as CustomerType
-                                setHpBatchType(nextType)
-                                setHpBatchCustomerId('')
-                                setHpBatchCustomerName(
-                                  nextType === 'internal' ? 'Internal HOMYPACK' : '',
-                                )
-                              }}
-                            >
-                              <option value="internal">Internal HOMYPACK</option>
-                              <option value="external">Customer Luar</option>
-                            </select>
-                            <select
-                              className="input-sm"
-                              value={hpBatchCustomerId}
-                              onChange={(e) => {
-                                const id = e.target.value
-                                setHpBatchCustomerId(id)
-                                const found = customers.find((c) => c.id === id)
-                                if (found) setHpBatchCustomerName(found.name)
-                              }}
-                            >
-                              <option value="">
-                                {hpBatchType === 'internal'
-                                  ? 'Internal HOMYPACK (Default)'
-                                  : '— Pilih Customer —'}
-                              </option>
-                              {customers
-                                .filter((c) => c.type === hpBatchType)
-                                .map((c) => (
-                                  <option key={c.id} value={c.id}>
-                                    {c.name}
-                                  </option>
-                                ))}
-                            </select>
-                            <select
-                              className="input-sm"
-                              value={hpBatchStatus}
-                              onChange={(e) =>
-                                setHpBatchStatus(e.target.value as 'pending' | 'in_progress')
-                              }
-                            >
-                              <option value="in_progress">Status: Sedang Dikerjakan</option>
-                              <option value="pending">Status: Belum Dikerjakan</option>
-                            </select>
-                          </div>
-                          {!hpBatchCustomerId && hpBatchType === 'external' && (
-                            <input
-                              className="input-sm w-full"
-                              placeholder="Ketik nama customer luar…"
-                              value={hpBatchCustomerName}
-                              onChange={(e) => setHpBatchCustomerName(e.target.value)}
-                            />
-                          )}
-                          <div className="flex justify-end">
-                            <button
-                              type="button"
-                              disabled={hpBusy}
-                              onClick={handleBatchImportHomypack}
-                              className="btn-primary h-8 px-4 text-xs"
-                            >
-                              {hpBusy
-                                ? 'Mengimpor…'
-                                : `Impor ${hpCheckedIds.length} Produk Sekaligus`}
-                            </button>
-                          </div>
+                          ))}
                         </div>
-                      )}
+                      </div>
                     </>
                   )
                 })()}

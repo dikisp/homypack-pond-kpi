@@ -2,8 +2,10 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { handleLayoutingProxyRequest } from '../server/homypackLayoutingService.ts'
 import {
+  HOMYPACK_GROUP_PRODUCT_SENTINEL,
   buildPondJobRef,
   findDuplicateHomypackJob,
+  mapLayoutingGroupToFormPatch,
   mapLayoutingProductToFormPatch,
 } from '../src/engine/homypackLayouting.ts'
 import type { PondProduction } from '../src/engine/types.ts'
@@ -155,6 +157,49 @@ test('Homypack Layouting helpers map product fields and detect (group_id, produc
   ] as unknown as PondProduction[]
 
   assert.ok(findDuplicateHomypackJob(mockJobs, 'LAY-2027-0001', 'ord-1__item-1', 2))
+  assert.ok(findDuplicateHomypackJob(mockJobs, 'LAY-2027-0001', HOMYPACK_GROUP_PRODUCT_SENTINEL, 2))
   assert.equal(findDuplicateHomypackJob(mockJobs, 'LAY-2027-0001', 'ord-1__item-1', 3), undefined)
   assert.equal(findDuplicateHomypackJob(mockJobs, 'LAY-2027-0001', 'ord-1__item-2', 2), undefined)
+
+  const multiItemGroupPatch = mapLayoutingGroupToFormPatch({
+    group_id: 'LAY-2027-0002',
+    version: 1,
+    status: 'ready',
+    pond_used: false,
+    pond_used_at: null,
+    created_at: 1,
+    updated_at: 1,
+    products: [
+      {
+        product_id: 'p1',
+        product_name: '14 x 20',
+        print_sheets: 1000,
+        up: 1,
+        top_length: 14,
+        top_width: 20,
+        bottom_length: 14,
+        bottom_width: 20,
+        pond_used: false,
+      },
+      {
+        product_id: 'p2',
+        product_name: '12 x 20',
+        print_sheets: 1000,
+        up: 1,
+        top_length: 12,
+        top_width: 20,
+        bottom_length: 12,
+        bottom_width: 20,
+        pond_used: false,
+      },
+    ],
+  })
+  assert.equal(multiItemGroupPatch.productName, 'LAY-2027-0002 — 14 x 20 + 12 x 20')
+  assert.equal(multiItemGroupPatch.sheetQuantity, 1000)
+  assert.equal(multiItemGroupPatch.upCount, 2)
+  assert.equal(multiItemGroupPatch.topLength, 14)
+  assert.equal(multiItemGroupPatch.topWidth, 20)
+  assert.equal(multiItemGroupPatch.bottomLength, 12)
+  assert.equal(multiItemGroupPatch.bottomWidth, 20)
+  assert.equal(multiItemGroupPatch.homypackProductId, HOMYPACK_GROUP_PRODUCT_SENTINEL)
 })

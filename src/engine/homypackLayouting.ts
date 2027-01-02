@@ -293,20 +293,23 @@ export function buildPondJobRef(
   return `POND-JOB-${year}-${cleanGroup}-${cleanProd}-${suffix}`.slice(0, 64)
 }
 
-/** Cek duplikasi lokal di ERP Pond untuk pasangan (group_id, product_id, version) aktif. */
+export const HOMYPACK_GROUP_PRODUCT_SENTINEL = '__group__'
+
+/** Cek duplikasi lokal di ERP Pond untuk pasangan (group_id, version) / product_id aktif. */
 export function findDuplicateHomypackJob(
   productions: PondProduction[],
   groupId: string,
   productId: string,
   version: number,
 ): PondProduction | undefined {
-  return productions.find(
-    (p) =>
-      p.status !== 'cancelled' &&
-      p.homypackGroupId === groupId &&
-      p.homypackProductId === productId &&
-      (p.homypackVersion ?? 1) === version,
-  )
+  const isWholeGroup = !productId || productId === HOMYPACK_GROUP_PRODUCT_SENTINEL
+  return productions.find((p) => {
+    if (p.status === 'cancelled') return false
+    if (p.homypackGroupId !== groupId) return false
+    if ((p.homypackVersion ?? 1) !== version) return false
+    if (isWholeGroup) return true
+    return p.homypackProductId === HOMYPACK_GROUP_PRODUCT_SENTINEL || p.homypackProductId === productId
+  })
 }
 
 export function mapLayoutingProductToFormPatch(
@@ -330,5 +333,92 @@ export function mapLayoutingProductToFormPatch(
     homypackGroupId: group.group_id,
     homypackProductId: product.product_id,
     homypackVersion: Number(group.version || 1),
+  }
+}
+
+/**
+ * Mengonversi 1 hasil grouping HOMYPACK (seluruh kelompok layout) menjadi payload form ERP Pond.
+ * Menandai seluruh kelompok sebagai terpakai (`mark-used` tanpa `product_ids`).
+ */
+export function mapLayoutingGroupToFormPatch(group: LayoutingGroup) {
+  const available = group.products.filter((p) => !p.pond_used)
+  const items = available.length > 0 ? available : group.products
+  const version = Number(group.version || 1)
+
+  if (items.length === 0) {
+    return {
+      productName: group.group_id,
+      sheetQuantity: 1,
+      upCount: 1,
+      topLength: 0,
+      topWidth: 0,
+      bottomLength: 0,
+      bottomWidth: 0,
+      notes: `Hasil grouping HOMYPACK ${group.group_id} (v${version})`,
+      homypackGroupId: group.group_id,
+      homypackProductId: HOMYPACK_GROUP_PRODUCT_SENTINEL,
+      homypackVersion: version,
+    }
+  }
+
+  const first = items[0]
+  const totalUp = Math.max(
+    1,
+    items.reduce((sum, item) => sum + Math.max(1, Math.round(Number(item.up || 1))), 0),
+  )
+  const sharedSheets = Math.max(
+    1,
+    ...items.map((item) => Math.round(Number(item.print_sheets || 0))),
+  )
+
+  const topL = Number(first.top_length || 0)
+  const topW = Number(first.top_width || 0)
+  let botL = Number(first.bottom_length || topL)
+  let botW = Number(first.bottom_width || topW)
+
+  // Jika item pertama atas==bawah tetapi ada item lain di grup dengan ukuran berbeda, pakai sebagai ukuran bawah
+  if (botL === topL && botW === topW && items.length > 1) {
+    const diffItem = items.find(
+      (it) =>
+        Number(it.top_length || 0) > 0 &&
+        Number(it.top_width || 0) > 0 &&
+        !(
+          (Number(it.top_length) === topL && Number(it.top_width) === topW) ||
+          (Number(it.top_length) === topW && Number(it.top_width) === topL)
+        ),
+    )
+    if (diffItem) {
+      botL = Number(diffItem.bottom_length || diffItem.top_length || topL)
+      botW = Number(diffItem.bottom_width || diffItem.top_width || topW)
+    }
+  }
+
+  const uniqueNames = Array.from(
+    new Set(items.map((i) => String(i.product_name ?? '').trim()).filter(Boolean)),
+  )
+  const productName =
+    items.length === 1
+      ? uniqueNames[0] || group.group_id
+      : `${group.group_id} — ${uniqueNames.join(' + ')}`.slice(0, 120)
+
+  const breakdown = items
+    .map(
+      (i) =>
+        `• ${i.product_name}: ${Math.round(Number(i.print_sheets || 0))} lbr, ${i.up} Up, Atas ${i.top_length}×${i.top_width} / Bawah ${i.bottom_length}×${i.bottom_width} cm`,
+    )
+    .join('\n')
+
+  return {
+    productName,
+    sheetQuantity: sharedSheets,
+    upCount: totalUp,
+    topLength: topL,
+    topWidth: topW,
+    bottomLength: botL,
+    bottomWidth: botW,
+    notes: `Hasil grouping HOMYPACK ${group.group_id} (v${version}, ${items.length} item):\n${breakdown}`,
+    homypackGroupId: group.group_id,
+    homypackProductId: HOMYPACK_GROUP_PRODUCT_SENTINEL,
+    homypackVersion: version,
   }
 }

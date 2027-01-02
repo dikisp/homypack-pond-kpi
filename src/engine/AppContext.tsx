@@ -75,6 +75,7 @@ import type {
 import { calcEstimated } from './kpi'
 import { calculateTotalLC } from './pondPricing'
 import {
+  HOMYPACK_GROUP_PRODUCT_SENTINEL,
   HomypackApiError,
   buildPondJobRef,
   findDuplicateHomypackJob,
@@ -1226,18 +1227,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
         Number(input.bottomWidth),
       )
 
-      const hasHomypack = Boolean(input.homypackGroupId && input.homypackProductId)
+      const hasHomypack = Boolean(input.homypackGroupId)
+      const hpProductId = input.homypackProductId?.trim() || HOMYPACK_GROUP_PRODUCT_SENTINEL
       const hpVersion = Number(input.homypackVersion ?? 1)
+      const isWholeGroup = hpProductId === HOMYPACK_GROUP_PRODUCT_SENTINEL
       if (hasHomypack) {
         const localDup = findDuplicateHomypackJob(
           productions,
           input.homypackGroupId!,
-          input.homypackProductId!,
+          hpProductId,
           hpVersion,
         )
         if (localDup) {
           throw new HomypackApiError(
-            `Duplikasi dicegah: item "${localDup.productName}" dari grup ${input.homypackGroupId} (v${hpVersion}) sudah pernah dibuat (${localDup.pondJobRef || localDup.id}).`,
+            `Duplikasi dicegah: grup ${input.homypackGroupId} (v${hpVersion}) sudah pernah dibuat (${localDup.pondJobRef || localDup.id}).`,
             { status: 409, code: 'LOCAL_DUPLICATE', retryable: false },
           )
         }
@@ -1250,15 +1253,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
           )
           const remoteDup = dupSnap.docs.find((d) => {
             const v = d.data() as Record<string, unknown>
+            if (v.status === 'cancelled' || Number(v.homypackVersion ?? 1) !== hpVersion) return false
+            if (isWholeGroup) return true
             return (
-              v.status !== 'cancelled' &&
-              v.homypackProductId === input.homypackProductId &&
-              Number(v.homypackVersion ?? 1) === hpVersion
+              v.homypackProductId === HOMYPACK_GROUP_PRODUCT_SENTINEL ||
+              v.homypackProductId === hpProductId
             )
           })
           if (remoteDup) {
             throw new HomypackApiError(
-              `Duplikasi dicegah di database: produk ini pada grup ${input.homypackGroupId} (v${hpVersion}) sudah dipakai oleh operator lain.`,
+              `Duplikasi dicegah di database: grup ${input.homypackGroupId} (v${hpVersion}) sudah dipakai oleh operator lain.`,
               { status: 409, code: 'LOCAL_DUPLICATE', retryable: false },
             )
           }
@@ -1267,7 +1271,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
       const pondJobRef = hasHomypack
         ? input.pondJobRef?.trim() ||
-          buildPondJobRef(input.homypackGroupId!, input.homypackProductId!)
+          buildPondJobRef(input.homypackGroupId!, hpProductId)
         : undefined
 
       // Jika berasal dari HOMYPACK dan status tujuan 'completed', simpan dulu sebagai 'in_progress'
@@ -1303,7 +1307,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         ...(hasHomypack
           ? {
               homypackGroupId: input.homypackGroupId,
-              homypackProductId: input.homypackProductId,
+              homypackProductId: hpProductId,
               homypackVersion: hpVersion,
               pondJobRef,
               homypackSyncStatus: 'pending_mark_used' as const,
@@ -1347,7 +1351,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         previousData: null,
         updatedData: prod,
         note: hasHomypack
-          ? `Dibuat dari HOMYPACK Layouting (${input.homypackGroupId} / ${input.homypackProductId})`
+          ? `Dibuat dari HOMYPACK Layouting (${input.homypackGroupId} / ${isWholeGroup ? 'hasil grouping' : hpProductId})`
           : targetCompleted
             ? 'Input langsung selesai'
             : input.status === 'pending'
@@ -1360,7 +1364,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           await markLayoutingUsed(input.homypackGroupId!, {
             pond_job_ref: pondJobRef,
             used_by: u.name,
-            product_ids: [input.homypackProductId!],
+            ...(isWholeGroup ? {} : { product_ids: [hpProductId] }),
           })
 
           const finalPatch: Partial<PondProduction> = {
@@ -1469,18 +1473,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const u = actor()
       const current = productions.find((p) => p.id === productionId)
       if (!current) throw new Error('Data produksi tidak ditemukan.')
-      if (!current.homypackGroupId || !current.homypackProductId) {
+      if (!current.homypackGroupId) {
         throw new Error('Pekerjaan ini tidak terhubung dengan HOMYPACK Layouting.')
       }
+      const hpProductId = current.homypackProductId || HOMYPACK_GROUP_PRODUCT_SENTINEL
+      const isWholeGroup = hpProductId === HOMYPACK_GROUP_PRODUCT_SENTINEL
       const pondJobRef =
         current.pondJobRef ||
-        buildPondJobRef(current.homypackGroupId, current.homypackProductId, current.id)
+        buildPondJobRef(current.homypackGroupId, hpProductId, current.id)
 
       try {
         await markLayoutingUsed(current.homypackGroupId, {
           pond_job_ref: pondJobRef,
           used_by: u.name,
-          product_ids: [current.homypackProductId],
+          ...(isWholeGroup ? {} : { product_ids: [hpProductId] }),
         })
         const patch: Partial<PondProduction> = {
           pondJobRef,
