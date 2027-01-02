@@ -83,6 +83,7 @@ export default function InputProduksi() {
     user,
     customers,
     productions,
+    homypackCancelRequests,
     createProduction,
     updateProduction,
     addCustomer,
@@ -590,6 +591,26 @@ export default function InputProduksi() {
         <AlertBox tone="amber">
           Pekerjaan ini sudah <b>{existing && 'Selesai/Dibatalkan'}</b> sehingga terkunci untuk
           operator. Form di bawah hanya dapat diubah oleh Owner/Admin.
+        </AlertBox>
+      )}
+
+      {homypackCancelRequests.some((r) => r.status === 'pending') && (
+        <AlertBox tone="amber">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span>
+              Ada{' '}
+              <b>{homypackCancelRequests.filter((r) => r.status === 'pending').length} permintaan pembatalan</b>{' '}
+              dari HOMYPACK (
+              {homypackCancelRequests
+                .filter((r) => r.status === 'pending')
+                .map((r) => r.groupId)
+                .join(', ')}
+              ) menunggu konfirmasi ERP Pond.
+            </span>
+            <Link to="/riwayat" className="btn-secondary h-8 px-3 text-xs">
+              Konfirmasi di Riwayat
+            </Link>
+          </div>
         </AlertBox>
       )}
 

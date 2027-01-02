@@ -209,6 +209,33 @@ export function postLayoutingApiError(
   })
 }
 
+export function postLayoutingCancelDecision(
+  config: HomypackLayoutingConfig,
+  groupId: string,
+  action: 'cancel-confirm' | 'cancel-reject',
+  payload: {
+    request_id?: string
+    pond_job_ref?: string
+    decided_by: string
+    reason?: string
+    note?: string
+  },
+) {
+  const approved = action === 'cancel-confirm'
+  return callUpstream(config, `/api/layouting/groups/${encodeURIComponent(groupId)}/${action}`, {
+    method: 'POST',
+    body: {
+      approved,
+      decision: approved ? 'approved' : 'rejected',
+      decided_by: payload.decided_by,
+      ...(payload.request_id ? { request_id: payload.request_id } : {}),
+      ...(payload.pond_job_ref ? { pond_job_ref: payload.pond_job_ref } : {}),
+      ...(payload.reason ? { reason: payload.reason } : {}),
+      ...(payload.note ? { note: payload.note } : {}),
+    },
+  })
+}
+
 function jsonResponse(
   status: number,
   body: Record<string, unknown>,
@@ -312,6 +339,35 @@ export async function handleLayoutingProxyRequest(
       config,
       decodeURIComponent(errMatch[1]),
       String(body.error ?? 'Error sinkronisasi ERP Pond'),
+    )
+    return jsonResponse(res.status, res.body, extraHeaders)
+  }
+
+  const cancelDecisionMatch = /^\/groups\/([^/]+)\/(cancel-confirm|cancel-reject)$/.exec(subPath)
+  if (request.method === 'POST' && cancelDecisionMatch) {
+    let body: {
+      request_id?: string
+      pond_job_ref?: string
+      decided_by?: string
+      reason?: string
+      note?: string
+    } = {}
+    try {
+      body = (await request.json()) as typeof body
+    } catch {
+      body = {}
+    }
+    const res = await postLayoutingCancelDecision(
+      config,
+      decodeURIComponent(cancelDecisionMatch[1]),
+      cancelDecisionMatch[2] as 'cancel-confirm' | 'cancel-reject',
+      {
+        request_id: body.request_id,
+        pond_job_ref: body.pond_job_ref,
+        decided_by: String(body.decided_by ?? 'ERP Pond'),
+        reason: body.reason,
+        note: body.note,
+      },
     )
     return jsonResponse(res.status, res.body, extraHeaders)
   }

@@ -12,6 +12,7 @@ import type {
   Customer,
   CustomerPriceHistory,
   Employee,
+  HomypackCancelRequest,
   KpiTarget,
   PondProduction,
   WeeklyInvoice,
@@ -40,6 +41,7 @@ export interface DemoSeed {
   billingSettings: BillingSettings
   billingAuditLogs: BillingAuditLog[]
   adminNotifications: AdminNotification[]
+  homypackCancelRequests: HomypackCancelRequest[]
 }
 
 export function buildSeed(): DemoSeed {
@@ -415,5 +417,6 @@ export function buildSeed(): DemoSeed {
     billingSettings: { ...DEFAULT_BILLING_SETTINGS },
     billingAuditLogs: [],
     adminNotifications: [],
+    homypackCancelRequests: [] as HomypackCancelRequest[],
   }
 }

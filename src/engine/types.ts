@@ -140,6 +140,9 @@ export interface PondProduction {
   pondJobRef?: string
   homypackSyncStatus?: 'synced' | 'pending_mark_used' | 'conflict' | 'error'
   homypackSyncError?: string
+  homypackCancelStatus?: 'none' | 'pending' | 'approved' | 'rejected'
+  homypackCancelReason?: string
+  homypackCancelRequestId?: string
 
   /** Penanda tagihan mingguan agar pekerjaan yang sama tidak masuk invoice lain */
   billedInvoiceId?: string | null
@@ -482,7 +485,7 @@ export interface BillingAuditLog {
 /** Notifikasi Admin/Owner untuk item butuh pemeriksaan — admin_notifications/{id} */
 export interface AdminNotification {
   id: string
-  type: 'missing_price' | 'whatsapp_failed' | 'billing_info'
+  type: 'missing_price' | 'whatsapp_failed' | 'billing_info' | 'homypack_cancel_request'
   customerId: string
   customerName: string
   periodKey: string
@@ -491,4 +494,23 @@ export interface AdminNotification {
   resolved: boolean
   createdAt: string
   resolvedAt?: string | null
+}
+
+/** Permintaan pembatalan dari HOMYPACK Layouting yang menunggu konfirmasi ERP Pond */
+export interface HomypackCancelRequest {
+  id: string
+  groupId: string
+  version: number
+  pondJobRef?: string
+  productionIds: string[]
+  reason: string
+  requestedBy: string
+  requestedAt: string
+  status: 'pending' | 'approved' | 'rejected'
+  decidedBy?: string | null
+  decidedByName?: string | null
+  decidedAt?: string | null
+  decisionNote?: string | null
+  homypackNotified?: boolean
+  homypackNotifyError?: string | null
 }

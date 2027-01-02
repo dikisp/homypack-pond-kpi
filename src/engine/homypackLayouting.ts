@@ -28,6 +28,11 @@ export interface LayoutingGroup {
   pond_used_at: number | null
   created_at: number
   updated_at: number
+  cancel_requested?: boolean
+  cancellation_status?: string | null
+  cancel_reason?: string | null
+  cancel_requested_by?: string | null
+  cancel_requested_at?: number | null
   products: LayoutingProduct[]
 }
 
@@ -273,6 +278,28 @@ export function reportLayoutingApiError(
     {
       method: 'POST',
       body: { error: String(errorMessage ?? 'Error sinkronisasi ERP Pond').slice(0, 400) },
+      baseOverride,
+    },
+  )
+}
+
+export function confirmLayoutingCancellation(
+  groupId: string,
+  action: 'cancel-confirm' | 'cancel-reject',
+  payload: {
+    request_id?: string
+    pond_job_ref?: string
+    decided_by: string
+    reason?: string
+    note?: string
+  },
+  baseOverride?: string,
+) {
+  return requestProxy<{ ok: boolean; group?: LayoutingGroup; code?: string; error?: string }>(
+    `/groups/${encodeURIComponent(groupId)}/${action}`,
+    {
+      method: 'POST',
+      body: payload,
       baseOverride,
     },
   )

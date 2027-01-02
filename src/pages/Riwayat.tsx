@@ -16,6 +16,7 @@ import {
 } from '../engine/kpi'
 import {
   STATUS_LABEL,
+  type HomypackCancelRequest,
   type PondProduction,
   type ProductionStatus,
 } from '../engine/types'
@@ -39,9 +40,10 @@ const PRESETS: PeriodPreset[] = ['all', 'today', 'yesterday', 'last7', 'thisMont
 
 export default function Riwayat() {
   const {
-    user, productions, employees, auditLogs,
+    user, productions, employees, auditLogs, homypackCancelRequests,
     completeProduction, cancelProduction, deleteProduction,
     syncHomypackMarkUsed, reportHomypackError,
+    syncHomypackCancelRequestsFromGroups, approveHomypackCancelRequest, rejectHomypackCancelRequest,
   } = useApp()
   const { showPopup } = useFeedback()
   const [searchParams] = useSearchParams()
@@ -78,6 +80,11 @@ export default function Riwayat() {
   const [cancelReason, setCancelReason] = useState('')
   const [deleting, setDeleting] = useState<PondProduction | null>(null)
   const [deleteConfirmText, setDeleteConfirmText] = useState('')
+  const [hpCancelModal, setHpCancelModal] = useState<{
+    req: HomypackCancelRequest
+    mode: 'approve' | 'reject'
+  } | null>(null)
+  const [hpCancelDecisionNote, setHpCancelDecisionNote] = useState('')
   const [notice, setNotice] = useState('')
   const [modalError, setModalError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -188,6 +195,75 @@ export default function Riwayat() {
   }
 
   const detailAudits = detail ? auditLogs.filter((a) => a.productionId === detail.id) : []
+  const pendingCancelRequests = homypackCancelRequests.filter((r) => r.status === 'pending')
+
+  const handleCheckHomypackCancels = async () => {
+    setBusy(true)
+    try {
+      const res = await syncHomypackCancelRequestsFromGroups()
+      const msg =
+        res.added > 0
+          ? `Ditemukan ${res.added} permintaan pembatalan baru dari HOMYPACK (dicek ${res.checked} grup).`
+          : `Sudah dicek ${res.checked} grup HOMYPACK — belum ada permintaan pembatalan baru di endpoint /groups.`
+      setNotice(msg)
+      showPopup({
+        title: 'Cek Pembatalan HOMYPACK',
+        message: msg,
+        tone: res.added > 0 ? 'warning' : 'success',
+      })
+    } catch (e) {
+      showPopup({
+        title: 'Gagal Cek HOMYPACK',
+        message: e instanceof Error ? e.message : 'Gagal menghubungi API HOMYPACK.',
+        tone: 'warning',
+      })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleConfirmHomypackDecision = async () => {
+    if (!hpCancelModal) return
+    setModalError('')
+    if (hpCancelModal.mode === 'reject' && !hpCancelDecisionNote.trim()) {
+      setModalError('Alasan penolakan pembatalan wajib diisi.')
+      return
+    }
+    setBusy(true)
+    try {
+      if (hpCancelModal.mode === 'approve') {
+        const res = await approveHomypackCancelRequest(
+          hpCancelModal.req.id,
+          hpCancelDecisionNote,
+        )
+        const syncText = res.homypackNotified
+          ? 'Konfirmasi terkirim ke HOMYPACK.'
+          : `Status tersimpan di ERP Pond (${res.homypackNotifyError || 'endpoint balik HOMYPACK belum aktif'}).`
+        const msg = `Pembatalan ${hpCancelModal.req.groupId} disetujui (${res.cancelledJobs} pekerjaan dibatalkan). ${syncText}`
+        setNotice(msg)
+        setHpCancelModal(null)
+        setHpCancelDecisionNote('')
+        showPopup({ title: 'Pembatalan HOMYPACK Disetujui', message: msg, tone: 'success' })
+      } else {
+        const res = await rejectHomypackCancelRequest(
+          hpCancelModal.req.id,
+          hpCancelDecisionNote,
+        )
+        const syncText = res.homypackNotified
+          ? 'Penolakan terkirim ke HOMYPACK.'
+          : `Status penolakan tersimpan di ERP Pond (${res.homypackNotifyError || 'endpoint balik HOMYPACK belum aktif'}).`
+        const msg = `Permintaan pembatalan ${hpCancelModal.req.groupId} ditolak — pekerjaan pond tetap berjalan. ${syncText}`
+        setNotice(msg)
+        setHpCancelModal(null)
+        setHpCancelDecisionNote('')
+        showPopup({ title: 'Pembatalan HOMYPACK Ditolak', message: msg, tone: 'warning' })
+      }
+    } catch (e) {
+      setModalError(e instanceof Error ? e.message : 'Gagal memproses keputusan pembatalan.')
+    } finally {
+      setBusy(false)
+    }
+  }
 
   return (
     <div className="space-y-5">
@@ -204,13 +280,83 @@ export default function Riwayat() {
         }
         actions={
           (user.role === 'owner' || user.role === 'operator') && (
-            <Link to="/input" className="btn-primary no-print">
-              <IconPlus className="h-4 w-4" />
-              Input Produksi Baru
-            </Link>
+            <div className="no-print flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleCheckHomypackCancels}
+                className="btn-secondary"
+              >
+                Cek Pembatalan HOMYPACK
+              </button>
+              <Link to="/input" className="btn-primary">
+                <IconPlus className="h-4 w-4" />
+                Input Produksi Baru
+              </Link>
+            </div>
           )
         }
       />
+
+      {pendingCancelRequests.length > 0 && (
+        <AlertBox tone="amber">
+          <div className="space-y-2.5">
+            <p className="font-semibold">
+              Permintaan Pembatalan dari HOMYPACK ({pendingCancelRequests.length} menunggu konfirmasi ERP Pond)
+            </p>
+            <div className="space-y-2">
+              {pendingCancelRequests.map((req) => (
+                <div
+                  key={req.id}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-white/80 px-3.5 py-2.5"
+                >
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-semibold text-ink">
+                      {req.groupId} <span className="text-xs font-normal text-ink-subtle">(v{req.version})</span>
+                    </p>
+                    <p className="text-xs text-ink-muted">
+                      Diminta oleh <b>{req.requestedBy}</b> · {fmtDateTime(req.requestedAt)} · Alasan: {req.reason}
+                    </p>
+                    {req.productionIds.length > 0 && (
+                      <p className="font-mono text-[11px] text-ink-subtle">
+                        Job ERP Pond terkait: {req.productionIds.join(', ')}
+                      </p>
+                    )}
+                  </div>
+                  {(user.role === 'owner' || user.role === 'operator') && (
+                    <div className="flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => {
+                          setModalError('')
+                          setHpCancelDecisionNote('')
+                          setHpCancelModal({ req, mode: 'approve' })
+                        }}
+                        className="btn-danger h-8 px-3 text-xs"
+                      >
+                        Setujui Batal
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => {
+                          setModalError('')
+                          setHpCancelDecisionNote('')
+                          setHpCancelModal({ req, mode: 'reject' })
+                        }}
+                        className="btn-secondary h-8 px-3 text-xs"
+                      >
+                        Tolak (Tetap Jalan)
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        </AlertBox>
+      )}
 
       {notice && (
         <AlertBox tone="emerald">
@@ -379,6 +525,12 @@ export default function Riwayat() {
                             >
                               {p.homypackGroupId} (v{p.homypackVersion ?? 1})
                             </Badge>
+                          )}
+                          {p.homypackCancelStatus === 'pending' && (
+                            <Badge tone="warning">Minta Batal HOMYPACK</Badge>
+                          )}
+                          {p.homypackCancelStatus === 'rejected' && (
+                            <Badge tone="danger">Batal Ditolak</Badge>
                           )}
                         </p>
                       </td>
@@ -773,6 +925,71 @@ export default function Riwayat() {
             </button>
           </div>
         </div>
+      </Modal>
+
+      {/* Modal Konfirmasi Keputusan Pembatalan HOMYPACK */}
+      <Modal
+        open={Boolean(hpCancelModal)}
+        onClose={() => !busy && setHpCancelModal(null)}
+        title={
+          hpCancelModal?.mode === 'approve'
+            ? `Setujui Pembatalan ${hpCancelModal.req.groupId}?`
+            : `Tolak Pembatalan ${hpCancelModal?.req.groupId}?`
+        }
+        subtitle={hpCancelModal?.req.reason}
+      >
+        {hpCancelModal && (
+          <div className="space-y-4">
+            {modalError && <AlertBox tone="rose">{modalError}</AlertBox>}
+            <AlertBox tone={hpCancelModal.mode === 'approve' ? 'rose' : 'amber'}>
+              {hpCancelModal.mode === 'approve'
+                ? `Pekerjaan ERP Pond terkait grup ${hpCancelModal.req.groupId} akan diubah menjadi Dibatalkan dan konfirmasi dikirim kembali ke HOMYPACK.`
+                : `Pekerjaan ERP Pond untuk grup ${hpCancelModal.req.groupId} tetap berjalan/aktif dan penolakan dikirim ke HOMYPACK.`}
+            </AlertBox>
+            <div>
+              <label className="label" htmlFor="hpCancelNote">
+                {hpCancelModal.mode === 'approve'
+                  ? 'Catatan Persetujuan (opsional)'
+                  : 'Alasan Penolakan (wajib diisi) *'}
+              </label>
+              <textarea
+                id="hpCancelNote"
+                rows={3}
+                className="input resize-y"
+                placeholder={
+                  hpCancelModal.mode === 'approve'
+                    ? 'mis. Mesin belum jalan, pembatalan disetujui'
+                    : 'mis. Bahan sudah terlanjur dipotong / dipond di mesin'
+                }
+                value={hpCancelDecisionNote}
+                onChange={(e) => setHpCancelDecisionNote(e.target.value)}
+                autoFocus
+              />
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setHpCancelModal(null)}
+                className="btn-secondary flex-1"
+              >
+                Kembali
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleConfirmHomypackDecision}
+                className={hpCancelModal.mode === 'approve' ? 'btn-danger flex-1' : 'btn-primary flex-1'}
+              >
+                {busy
+                  ? 'Memproses…'
+                  : hpCancelModal.mode === 'approve'
+                    ? 'Ya, Setujui Pembatalan'
+                    : 'Ya, Tolak & Lanjutkan Kerja'}
+              </button>
+            </div>
+          </div>
+        )}
       </Modal>
     </div>
   )

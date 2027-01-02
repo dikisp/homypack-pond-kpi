@@ -45,6 +45,7 @@ import {
   sumRoundedJobSubtotals,
 } from './pondPricing.ts'
 import { handleLayoutingProxyRequest } from '../../../server/homypackLayoutingService.ts'
+import { handleReversePondApiRequest } from './pondCancelHandler.ts'
 
 export interface WorkerEnv {
   FIREBASE_PROJECT_ID: string
@@ -56,6 +57,7 @@ export interface WorkerEnv {
   WORKER_ADMIN_SECRET?: string
   HOMYPACK_API_BASE_URL?: string
   HOMYPACK_API_TOKEN?: string
+  ERP_POND_API_TOKEN?: string
 }
 
 type FsClient = ReturnType<typeof createFirestoreRestClient>
@@ -957,7 +959,7 @@ function buildCorsHeaders(request: Request, env: WorkerEnv): Record<string, stri
   return {
     'Access-Control-Allow-Origin': allowOrigin,
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Worker-Secret',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-API-Key, X-Worker-Secret',
     Vary: 'Origin',
   }
 }
@@ -1041,6 +1043,45 @@ export default {
         }),
         { status: 200, headers: { ...cors, 'Content-Type': 'application/json' } },
       )
+    }
+
+    // Reverse API untuk HOMYPACK ERP (VITE_ERP_POND_API_URL): terima permintaan pembatalan & cek status
+    if (
+      url.pathname.startsWith('/api/pond/') ||
+      url.pathname.startsWith('/api/erp-pond/') ||
+      url.pathname.startsWith('/erp-pond/') ||
+      url.pathname === '/cancel-request' ||
+      url.pathname === '/api/cancel-request' ||
+      url.pathname.startsWith('/cancel-requests') ||
+      url.pathname.startsWith('/api/cancel-requests')
+    ) {
+      const origin = (request.headers.get('Origin') ?? '').trim()
+      const reverseCors = {
+        ...cors,
+        'Access-Control-Allow-Origin': origin || '*',
+      }
+      try {
+        const revResp = await handleReversePondApiRequest(
+          request,
+          url,
+          env,
+          async () => {
+            const accessToken = await getGoogleAccessToken(
+              env.FIREBASE_CLIENT_EMAIL,
+              env.FIREBASE_PRIVATE_KEY,
+            )
+            return createFirestoreRestClient(env.FIREBASE_PROJECT_ID, accessToken)
+          },
+          reverseCors,
+        )
+        if (revResp) return revResp
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Gagal memproses reverse API ERP Pond.'
+        return new Response(JSON.stringify({ ok: false, error: msg }), {
+          status: 500,
+          headers: { ...reverseCors, 'Content-Type': 'application/json' },
+        })
+      }
     }
 
     // Proxy REST API HOMYPACK Layouting (menyimpan HOMYPACK_API_TOKEN aman di Worker Secret)

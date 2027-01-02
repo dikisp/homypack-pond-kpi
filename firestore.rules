@@ -180,6 +180,14 @@ service cloud.firestore {
       allow create, update, delete: if isOwner();
     }
 
+    /* ---------------- homypack_cancel_requests/{reqId} ----------------
+       Permintaan pembatalan dari HOMYPACK ERP yang menunggu konfirmasi ERP Pond. */
+    match /homypack_cancel_requests/{reqId} {
+      allow read: if isActiveUser();
+      allow create, update: if isOwnerOrOperator();
+      allow delete: if isOwner();
+    }
+
     // Default deny untuk koleksi lain di luar modul ini.
     match /{document=**} {
       allow read, write: if false;

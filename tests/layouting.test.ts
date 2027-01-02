@@ -2,6 +2,10 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { handleLayoutingProxyRequest } from '../server/homypackLayoutingService.ts'
 import {
+  handleReversePondApiRequest,
+  type PondFsClient,
+} from '../workers/weekly-billing/src/pondCancelHandler.ts'
+import {
   HOMYPACK_GROUP_PRODUCT_SENTINEL,
   buildPondJobRef,
   findDuplicateHomypackJob,
@@ -202,4 +206,136 @@ test('Homypack Layouting helpers map product fields and detect (group_id, produc
   assert.equal(multiItemGroupPatch.bottomLength, 12)
   assert.equal(multiItemGroupPatch.bottomWidth, 20)
   assert.equal(multiItemGroupPatch.homypackProductId, HOMYPACK_GROUP_PRODUCT_SENTINEL)
+})
+
+test('Reverse ERP Pond API handles POST /api/pond/cancel-request & GET status for LAY-2027-0004', async () => {
+  const store = new Map<string, Record<string, unknown>>([
+    [
+      'pond_productions/prod-1',
+      {
+        id: 'prod-1',
+        status: 'in_progress',
+        homypackGroupId: 'LAY-2027-0004',
+        homypackVersion: 1,
+        pondJobRef: 'POND-JOB-2027-0004',
+      },
+    ],
+  ])
+
+  const mockFs: PondFsClient = {
+    async getDoc(path) {
+      const data = store.get(path)
+      return data ? { id: path.split('/').pop()!, data } : null
+    },
+    async listCollection(col) {
+      const out: Array<{ id: string; data: Record<string, unknown> }> = []
+      for (const [k, v] of store.entries()) {
+        if (k.startsWith(`${col}/`)) {
+          out.push({ id: k.slice(col.length + 1), data: v })
+        }
+      }
+      return out
+    },
+    async setDoc(path, data) {
+      store.set(path, data)
+    },
+    async patchDoc(path, data) {
+      const prev = store.get(path) ?? {}
+      store.set(path, { ...prev, ...data })
+    },
+  }
+
+  const env = { HOMYPACK_API_TOKEN: 'dev-secret-token' }
+  const cors = { 'Access-Control-Allow-Origin': '*' }
+
+  // 1. Unauthorized -> 401
+  const unauthResp = await handleReversePondApiRequest(
+    new Request('https://worker.dev/api/pond/cancel-request', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ group_id: 'LAY-2027-0004' }),
+    }),
+    new URL('https://worker.dev/api/pond/cancel-request'),
+    env,
+    async () => mockFs,
+    cors,
+  )
+  assert.equal(unauthResp?.status, 401)
+
+  // 2. Authorized POST /api/pond/cancel-request -> records pending request & flags production
+  const postResp = await handleReversePondApiRequest(
+    new Request('https://worker.dev/api/pond/cancel-request', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer dev-secret-token',
+      },
+      body: JSON.stringify({
+        group_id: 'LAY-2027-0004',
+        version: 1,
+        reason: 'Revisi desain dari pelanggan',
+        requested_by: 'Petugas Layouting',
+      }),
+    }),
+    new URL('https://worker.dev/api/pond/cancel-request'),
+    env,
+    async () => mockFs,
+    cors,
+  )
+  assert.equal(postResp?.status, 200)
+  const postBody = (await postResp!.json()) as {
+    ok: boolean
+    status: string
+    matched_jobs: number
+    request_id: string
+  }
+  assert.equal(postBody.ok, true)
+  assert.equal(postBody.status, 'pending_erp_pond_confirmation')
+  assert.equal(postBody.matched_jobs, 1)
+  assert.equal(store.get('pond_productions/prod-1')?.homypackCancelStatus, 'pending')
+
+  // 3. GET /api/pond/cancel-requests/LAY-2027-0004 -> returns status pending
+  const getResp = await handleReversePondApiRequest(
+    new Request('https://worker.dev/api/pond/cancel-requests/LAY-2027-0004', {
+      headers: { 'X-API-Key': 'dev-secret-token' },
+    }),
+    new URL('https://worker.dev/api/pond/cancel-requests/LAY-2027-0004'),
+    env,
+    async () => mockFs,
+    cors,
+  )
+  assert.equal(getResp?.status, 200)
+  const getBody = (await getResp!.json()) as { ok: boolean; request: { status: string; group_id: string } }
+  assert.equal(getBody.ok, true)
+  assert.equal(getBody.request.group_id, 'LAY-2027-0004')
+  assert.equal(getBody.request.status, 'pending')
+})
+
+test('handleLayoutingProxyRequest forwards cancel-confirm and cancel-reject to HOMYPACK', async () => {
+  const originalFetch = globalThis.fetch
+  const calledUrls: string[] = []
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    calledUrls.push(String(input))
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    })
+  }) as typeof fetch
+
+  try {
+    const cfg = { baseUrl: 'https://homypack-layouting-api.homypack-bdg.workers.dev', apiToken: 'tok' }
+    const confirmResp = await handleLayoutingProxyRequest(
+      new Request('http://localhost/api/layouting/groups/LAY-2027-0004/cancel-confirm', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ decided_by: 'Owner', note: 'Disetujui' }),
+      }),
+      cfg,
+      '/api/layouting',
+    )
+    assert.equal(confirmResp.status, 200)
+    assert.ok(calledUrls[0].endsWith('/api/layouting/groups/LAY-2027-0004/cancel-confirm'))
+  } finally {
+    globalThis.fetch = originalFetch
+  }
 })

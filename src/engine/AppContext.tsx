@@ -61,6 +61,7 @@ import type {
   Customer,
   CustomerPriceHistory,
   Employee,
+  HomypackCancelRequest,
   InvoiceDeliveryComponent,
   KpiTarget,
   PaymentStatus,
@@ -78,7 +79,9 @@ import {
   HOMYPACK_GROUP_PRODUCT_SENTINEL,
   HomypackApiError,
   buildPondJobRef,
+  confirmLayoutingCancellation,
   findDuplicateHomypackJob,
+  getLayoutingGroups,
   markLayoutingUsed,
   reportLayoutingApiError,
   setLayoutingTokenProvider,
@@ -151,6 +154,7 @@ interface AppState {
   billingSettings: BillingSettings
   billingAuditLogs: BillingAuditLog[]
   adminNotifications: AdminNotification[]
+  homypackCancelRequests: HomypackCancelRequest[]
   loading: boolean
   mode: 'firebase' | 'demo'
 
@@ -169,6 +173,22 @@ interface AppState {
   createProduction: (input: ProductionInput) => Promise<PondProduction>
   syncHomypackMarkUsed: (productionId: string) => Promise<PondProduction>
   reportHomypackError: (groupId: string, errorMessage: string, productionId?: string) => Promise<void>
+  syncHomypackCancelRequestsFromGroups: () => Promise<{ checked: number; added: number }>
+  registerManualHomypackCancelRequest: (payload: {
+    groupId: string
+    version?: number
+    reason?: string
+    requestedBy?: string
+  }) => Promise<HomypackCancelRequest>
+  approveHomypackCancelRequest: (requestId: string, note?: string) => Promise<{
+    cancelledJobs: number
+    homypackNotified: boolean
+    homypackNotifyError?: string
+  }>
+  rejectHomypackCancelRequest: (requestId: string, reason: string) => Promise<{
+    homypackNotified: boolean
+    homypackNotifyError?: string
+  }>
   updateProduction: (
     id: string,
     input: Partial<ProductionInput> & { status?: ProductionStatus; actualOutput?: number },
@@ -305,6 +325,7 @@ function loadDemo() {
         billingSettings: parsed.billingSettings ?? { ...DEFAULT_BILLING_SETTINGS },
         billingAuditLogs: parsed.billingAuditLogs ?? [],
         adminNotifications: parsed.adminNotifications ?? [],
+        homypackCancelRequests: parsed.homypackCancelRequests ?? [],
       }
     }
   } catch {
@@ -336,6 +357,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [billingSettings, setBillingSettings] = useState<BillingSettings>({ ...DEFAULT_BILLING_SETTINGS })
   const [billingAuditLogs, setBillingAuditLogs] = useState<BillingAuditLog[]>([])
   const [adminNotifications, setAdminNotifications] = useState<AdminNotification[]>([])
+  const [homypackCancelRequests, setHomypackCancelRequests] = useState<HomypackCancelRequest[]>([])
 
   const demoRef = useRef<ReturnType<typeof buildSeed> | null>(null)
   const userRef = useRef<Employee | null>(null)
@@ -380,6 +402,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setBillingSettings(seed.billingSettings)
       setBillingAuditLogs(seed.billingAuditLogs)
       setAdminNotifications(seed.adminNotifications)
+      setHomypackCancelRequests(seed.homypackCancelRequests ?? [])
       // Pulihkan sesi (session tetap aktif setelah refresh)
       try {
         const sid = localStorage.getItem(LS_SESSION)
@@ -415,6 +438,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setBillingSettings({ ...DEFAULT_BILLING_SETTINGS })
       setBillingAuditLogs([])
       setAdminNotifications([])
+      setHomypackCancelRequests([])
     }
 
     const mapEmployeeDoc = (d: { id: string; data: () => Record<string, unknown> }): Employee => {
@@ -732,6 +756,38 @@ export function AppProvider({ children }: { children: ReactNode }) {
           ),
         )
       }
+
+      collectionUnsubs.push(
+        onSnapshot(
+          collection(db!, 'homypack_cancel_requests'),
+          (snap) =>
+            setHomypackCancelRequests(
+              snap.docs
+                .map((d) => {
+                  const v = d.data() as Record<string, unknown>
+                  return {
+                    id: d.id,
+                    groupId: String(v.groupId ?? ''),
+                    version: Number(v.version ?? 1),
+                    pondJobRef: v.pondJobRef ? String(v.pondJobRef) : undefined,
+                    productionIds: Array.isArray(v.productionIds) ? v.productionIds.map(String) : [],
+                    reason: String(v.reason ?? ''),
+                    requestedBy: String(v.requestedBy ?? 'HOMYPACK Layouting'),
+                    requestedAt: tsToIso(v.requestedAt),
+                    status: (v.status as HomypackCancelRequest['status']) ?? 'pending',
+                    decidedBy: v.decidedBy ? String(v.decidedBy) : null,
+                    decidedByName: v.decidedByName ? String(v.decidedByName) : null,
+                    decidedAt: v.decidedAt ? tsToIso(v.decidedAt) : null,
+                    decisionNote: v.decisionNote ? String(v.decisionNote) : null,
+                    homypackNotified: Boolean(v.homypackNotified),
+                    homypackNotifyError: v.homypackNotifyError ? String(v.homypackNotifyError) : null,
+                  }
+                })
+                .sort((a, b) => b.requestedAt.localeCompare(a.requestedAt)),
+            ),
+          onErr('homypack_cancel_requests'),
+        ),
+      )
     }
 
     subscribeRef.current = subscribeRoleAware
@@ -1565,6 +1621,306 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
     },
     [isLive, persistDemo],
+  )
+
+  const registerManualHomypackCancelRequest = useCallback(
+    async (payload: {
+      groupId: string
+      version?: number
+      reason?: string
+      requestedBy?: string
+    }): Promise<HomypackCancelRequest> => {
+      const u = actor()
+      if (u.role === 'viewer') throw new Error('Viewer tidak diizinkan mencatat pembatalan.')
+      const cleanGroup = payload.groupId.trim()
+      if (!cleanGroup) throw new Error('Group ID wajib diisi.')
+      const version = Number(payload.version ?? 1) || 1
+      const reqId = `cancel_${cleanGroup.replace(/[^a-zA-Z0-9_-]/g, '_')}_v${version}`
+      const existing = homypackCancelRequests.find((r) => r.id === reqId)
+      if (existing && existing.status === 'pending') return existing
+
+      const matched = productions.filter(
+        (p) =>
+          p.status !== 'cancelled' &&
+          p.homypackGroupId === cleanGroup &&
+          (p.homypackVersion ?? 1) === version,
+      )
+      const ts = nowIso()
+      const record: HomypackCancelRequest = {
+        id: reqId,
+        groupId: cleanGroup,
+        version,
+        pondJobRef: matched[0]?.pondJobRef,
+        productionIds: matched.map((m) => m.id),
+        reason: payload.reason?.trim() || 'Permintaan pembatalan dari HOMYPACK Layouting',
+        requestedBy: payload.requestedBy?.trim() || u.name,
+        requestedAt: ts,
+        status: 'pending',
+        homypackNotified: false,
+      }
+
+      if (isLive && db) {
+        await setDoc(
+          doc(db, 'homypack_cancel_requests', reqId),
+          stripUndefinedDeep({
+            ...record,
+            requestedAt: serverTimestamp(),
+          }),
+        )
+        for (const p of matched) {
+          if (u.role === 'owner' || (p.employeeId === u.id && (p.status === 'pending' || p.status === 'in_progress'))) {
+            await updateDoc(
+              doc(db, 'pond_productions', p.id),
+              stripUndefinedDeep({
+                homypackCancelStatus: 'pending',
+                homypackCancelReason: record.reason,
+                homypackCancelRequestId: reqId,
+                updatedBy: u.id,
+                updatedAt: serverTimestamp(),
+              }),
+            ).catch(() => undefined)
+          }
+        }
+      } else {
+        setHomypackCancelRequests((prev) => {
+          const next = [record, ...prev.filter((r) => r.id !== reqId)]
+          persistDemo({ homypackCancelRequests: next })
+          return next
+        })
+        setProductions((prev) => {
+          const next = prev.map((p) =>
+            matched.some((m) => m.id === p.id)
+              ? {
+                  ...p,
+                  homypackCancelStatus: 'pending' as const,
+                  homypackCancelReason: record.reason,
+                  homypackCancelRequestId: reqId,
+                }
+              : p,
+          )
+          persistDemo({ productions: next })
+          return next
+        })
+      }
+
+      return record
+    },
+    [homypackCancelRequests, isLive, persistDemo, productions],
+  )
+
+  const syncHomypackCancelRequestsFromGroups = useCallback(async () => {
+    const res = await getLayoutingGroups({ status: 'all', include_used: true, limit: 100 })
+    const groups = res.groups ?? []
+    let added = 0
+    for (const g of groups) {
+      const wantsCancel = Boolean(
+        g.cancel_requested ||
+          g.status === 'cancel_requested' ||
+          g.status === 'pending_cancel' ||
+          g.cancellation_status === 'pending',
+      )
+      if (!wantsCancel) continue
+      const reqId = `cancel_${g.group_id.replace(/[^a-zA-Z0-9_-]/g, '_')}_v${Number(g.version || 1)}`
+      if (!homypackCancelRequests.some((r) => r.id === reqId)) {
+        await registerManualHomypackCancelRequest({
+          groupId: g.group_id,
+          version: g.version,
+          reason: g.cancel_reason || 'Permintaan pembatalan dari HOMYPACK Layouting',
+          requestedBy: g.cancel_requested_by || 'HOMYPACK Layouting',
+        })
+        added += 1
+      }
+    }
+    return { checked: groups.length, added }
+  }, [homypackCancelRequests, registerManualHomypackCancelRequest])
+
+  const approveHomypackCancelRequest = useCallback(
+    async (requestId: string, note = '') => {
+      const u = actor()
+      if (u.role === 'viewer') throw new Error('Viewer tidak diizinkan menyetujui pembatalan.')
+      const req = homypackCancelRequests.find((r) => r.id === requestId)
+      if (!req) throw new Error('Permintaan pembatalan tidak ditemukan.')
+
+      const ts = nowIso()
+      const cleanNote =
+        note.trim() || `Disetujui pembatalan HOMYPACK (${req.groupId}): ${req.reason}`
+      const matched = productions.filter(
+        (p) =>
+          p.status !== 'cancelled' &&
+          (req.productionIds.includes(p.id) ||
+            (p.homypackGroupId === req.groupId && (p.homypackVersion ?? 1) === req.version)),
+      )
+
+      let cancelledJobs = 0
+      for (const job of matched) {
+        if (u.role !== 'owner' && (job.employeeId !== u.id || (job.status !== 'pending' && job.status !== 'in_progress'))) {
+          continue
+        }
+        const patch: Partial<PondProduction> = {
+          status: 'cancelled',
+          cancelReason: cleanNote,
+          homypackCancelStatus: 'approved',
+          homypackCancelReason: req.reason,
+          homypackCancelRequestId: req.id,
+          notes: job.notes ? `${job.notes}\n[Batal HOMYPACK] ${cleanNote}` : `[Batal HOMYPACK] ${cleanNote}`,
+          updatedBy: u.id,
+          updatedAt: ts,
+        }
+        if (isLive && db) {
+          await updateDoc(
+            doc(db, 'pond_productions', job.id),
+            stripUndefinedDeep({ ...patch, updatedAt: serverTimestamp() }),
+          )
+        } else {
+          setProductions((prev) => {
+            const next = prev.map((p) => (p.id === job.id ? { ...p, ...patch } : p))
+            persistDemo({ productions: next })
+            return next
+          })
+        }
+        await writeAudit({
+          productionId: job.id,
+          productionLabel: `${job.productName} — ${job.employeeName}`,
+          changedBy: u.id,
+          changedByName: u.name,
+          changedByRole: u.role,
+          action: 'cancel',
+          previousData: job,
+          updatedData: { ...job, ...patch },
+          note: cleanNote,
+        })
+        cancelledJobs += 1
+      }
+
+      let homypackNotified = false
+      let homypackNotifyError = ''
+      try {
+        await confirmLayoutingCancellation(req.groupId, 'cancel-confirm', {
+          request_id: req.id,
+          pond_job_ref: req.pondJobRef,
+          decided_by: u.name,
+          reason: req.reason,
+          note: cleanNote,
+        })
+        homypackNotified = true
+      } catch (err) {
+        homypackNotifyError =
+          err instanceof Error ? err.message : 'Endpoint cancel-confirm HOMYPACK belum merespons.'
+      }
+
+      const reqPatch: Partial<HomypackCancelRequest> = {
+        status: 'approved',
+        decidedBy: u.id,
+        decidedByName: u.name,
+        decidedAt: ts,
+        decisionNote: cleanNote,
+        homypackNotified,
+        homypackNotifyError: homypackNotifyError || null,
+      }
+      if (isLive && db) {
+        await updateDoc(
+          doc(db, 'homypack_cancel_requests', req.id),
+          stripUndefinedDeep({ ...reqPatch, decidedAt: serverTimestamp() }),
+        )
+      } else {
+        setHomypackCancelRequests((prev) => {
+          const next = prev.map((r) => (r.id === req.id ? { ...r, ...reqPatch } : r))
+          persistDemo({ homypackCancelRequests: next })
+          return next
+        })
+      }
+      return {
+        cancelledJobs,
+        homypackNotified,
+        ...(homypackNotifyError ? { homypackNotifyError } : {}),
+      }
+    },
+    [homypackCancelRequests, isLive, persistDemo, productions, writeAudit],
+  )
+
+  const rejectHomypackCancelRequest = useCallback(
+    async (requestId: string, reason: string) => {
+      const u = actor()
+      if (u.role === 'viewer') throw new Error('Viewer tidak diizinkan menolak pembatalan.')
+      const req = homypackCancelRequests.find((r) => r.id === requestId)
+      if (!req) throw new Error('Permintaan pembatalan tidak ditemukan.')
+      const cleanReason = reason.trim() || 'Pekerjaan sudah diproses di ERP Pond'
+      const ts = nowIso()
+
+      const matched = productions.filter(
+        (p) =>
+          p.status !== 'cancelled' &&
+          (req.productionIds.includes(p.id) ||
+            (p.homypackGroupId === req.groupId && (p.homypackVersion ?? 1) === req.version)),
+      )
+      for (const job of matched) {
+        if (u.role !== 'owner' && (job.employeeId !== u.id || (job.status !== 'pending' && job.status !== 'in_progress'))) {
+          continue
+        }
+        const patch: Partial<PondProduction> = {
+          homypackCancelStatus: 'rejected',
+          homypackCancelReason: cleanReason,
+          homypackCancelRequestId: req.id,
+          updatedBy: u.id,
+          updatedAt: ts,
+        }
+        if (isLive && db) {
+          await updateDoc(
+            doc(db, 'pond_productions', job.id),
+            stripUndefinedDeep({ ...patch, updatedAt: serverTimestamp() }),
+          ).catch(() => undefined)
+        } else {
+          setProductions((prev) => {
+            const next = prev.map((p) => (p.id === job.id ? { ...p, ...patch } : p))
+            persistDemo({ productions: next })
+            return next
+          })
+        }
+      }
+
+      let homypackNotified = false
+      let homypackNotifyError = ''
+      try {
+        await confirmLayoutingCancellation(req.groupId, 'cancel-reject', {
+          request_id: req.id,
+          pond_job_ref: req.pondJobRef,
+          decided_by: u.name,
+          reason: cleanReason,
+          note: cleanReason,
+        })
+        homypackNotified = true
+      } catch (err) {
+        homypackNotifyError =
+          err instanceof Error ? err.message : 'Endpoint cancel-reject HOMYPACK belum merespons.'
+      }
+
+      const reqPatch: Partial<HomypackCancelRequest> = {
+        status: 'rejected',
+        decidedBy: u.id,
+        decidedByName: u.name,
+        decidedAt: ts,
+        decisionNote: cleanReason,
+        homypackNotified,
+        homypackNotifyError: homypackNotifyError || null,
+      }
+      if (isLive && db) {
+        await updateDoc(
+          doc(db, 'homypack_cancel_requests', req.id),
+          stripUndefinedDeep({ ...reqPatch, decidedAt: serverTimestamp() }),
+        )
+      } else {
+        setHomypackCancelRequests((prev) => {
+          const next = prev.map((r) => (r.id === req.id ? { ...r, ...reqPatch } : r))
+          persistDemo({ homypackCancelRequests: next })
+          return next
+        })
+      }
+      return {
+        homypackNotified,
+        ...(homypackNotifyError ? { homypackNotifyError } : {}),
+      }
+    },
+    [homypackCancelRequests, isLive, persistDemo, productions],
   )
 
   const updateProduction = useCallback(
@@ -3091,6 +3447,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setBillingSettings(seed.billingSettings)
     setBillingAuditLogs(seed.billingAuditLogs)
     setAdminNotifications(seed.adminNotifications)
+    setHomypackCancelRequests(seed.homypackCancelRequests ?? [])
     setUser(null)
   }, [isLive])
 
@@ -3108,6 +3465,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       billingSettings,
       billingAuditLogs,
       adminNotifications,
+      homypackCancelRequests,
       loading,
       mode: isLive ? 'firebase' : 'demo',
       login,
@@ -3118,6 +3476,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       createProduction,
       syncHomypackMarkUsed,
       reportHomypackError,
+      syncHomypackCancelRequestsFromGroups,
+      registerManualHomypackCancelRequest,
+      approveHomypackCancelRequest,
+      rejectHomypackCancelRequest,
       updateProduction,
       completeProduction,
       cancelProduction,
@@ -3148,9 +3510,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }),
     [
       user, employees, customers, customerPriceHistory, productions, targets, auditLogs,
-      weeklyInvoices, whatsappLogs, billingSettings, billingAuditLogs, adminNotifications,
+      weeklyInvoices, whatsappLogs, billingSettings, billingAuditLogs, adminNotifications, homypackCancelRequests,
       loading, isLive,
-      login, loginWithGoogle, registerWithEmail, logout, loginAsDemo, createProduction, syncHomypackMarkUsed, reportHomypackError, updateProduction,
+      login, loginWithGoogle, registerWithEmail, logout, loginAsDemo, createProduction,
+      syncHomypackMarkUsed, reportHomypackError, syncHomypackCancelRequestsFromGroups,
+      registerManualHomypackCancelRequest, approveHomypackCancelRequest,
+      rejectHomypackCancelRequest, updateProduction,
       completeProduction, cancelProduction, deleteProduction, createEmployee,
       updateEmployee, setEmployeeActive, resetEmployeePassword, requestPasswordReset, addCustomer,
       createCustomer, updateCustomer, deleteCustomer, updateCustomerPrice,
